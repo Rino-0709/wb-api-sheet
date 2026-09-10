@@ -1,0 +1,25 @@
+[Unit]
+Description=WB Statistic PostgreSQL daily backup
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/wbstatistic/sheetsStatistic
+ExecStart=/opt/wbstatistic/sheetsStatistic/.venv/bin/python scripts/backup_database.py
+Nice=15
+IOSchedulingClass=idle
+CPUAccounting=true
+CPUQuota=25%
+IOAccounting=true
+IOWeight=10
+UMask=0077
+TimeoutStartSec=4h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/wbstatistic/backups/database /run/lock
+
+[Install]
+WantedBy=multi-user.target

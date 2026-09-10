@@ -1,0 +1,8 @@
+process_names:
+  - name: sheets-worker
+    cmdline:
+      - "/opt/wbstatistic/sheetsStatistic/.*uvicorn"
+
+  - name: postgres
+    cmdline:
+      - "/usr/lib/postgresql/.*/bin/postgres"

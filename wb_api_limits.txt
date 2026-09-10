@@ -1,0 +1,599 @@
+WB API limits
+==============
+
+Notes
+-----
+- Our production client tokens are Basic.
+- When planning sync jobs, use Basic limits first unless a specific internal test token is known to be Personal.
+- If the same endpoint has personal/service/basic limits, prefer Basic for normal client traffic on this reduced service.
+- Rate limits must be tracked separately per seller account AND per endpoint/url.
+- Practical consequence:
+  - if one client hits the funnel endpoint limit, this does not automatically block
+    the same client on advertising endpoints
+  - and it does not block other clients on their own seller accounts
+- Backfill and nightly workers should therefore keep separate limiter buckets per:
+  - seller account
+  - endpoint path
+
+
+seller-analytics-api.wildberries.ru
+===================================
+
+Sales funnel products
+---------------------
+- Method: POST
+- Path: /api/analytics/v3/sales-funnel/products
+- Full URL: https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products
+
+Limits per seller account:
+- Personal: 3 requests per 1 minute
+- Personal interval: 20 seconds
+- Personal burst: 3 requests
+- Service: 3 requests per 1 minute
+- Service interval: 20 seconds
+- Service burst: 3 requests
+- Basic: 2 requests per 1 hour
+- Basic interval: 30 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - no more than 1 request every 20 seconds
+- Basic token:
+  - no more than 1 request every 30 minutes
+
+Observed behavior in practice:
+- We saw explicit 429 on this endpoint with large retry windows.
+- Example observed retry values:
+  - 715 seconds
+  - 1103 seconds
+  - 1792 seconds
+- This can still be stricter than the nominal documentation window.
+
+Create warehouse remains report
+-------------------------------
+- Method: GET
+- Path: /api/v1/warehouse_remains
+- Full URL: https://seller-analytics-api.wildberries.ru/api/v1/warehouse_remains
+- Description: creates a task for generating a WB warehouse remains report
+- Query options: groupBy and filter parameters can be combined in any way, like in the seller cabinet
+
+Limits per seller account:
+- Personal: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 5 requests
+- Service: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 5 requests
+- Basic: 4 requests per 1 hour
+- Basic interval: 15 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- With a personal token, do not create warehouse remains tasks more often than once per minute.
+
+Create paid storage report
+--------------------------
+- Method: GET
+- Path: /api/v1/paid_storage
+- Full URL: https://seller-analytics-api.wildberries.ru/api/v1/paid_storage
+- Description: creates a task for generating a WB paid storage report
+- Report window:
+  - one report can cover at most 8 days
+
+Limits per seller account:
+- Personal: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 5 requests
+- Service: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 5 requests
+- Basic: 1 request per 1 hour
+- Basic interval: 1 hour
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - do not create paid storage tasks more often than once per minute
+- Basic token:
+  - treat task creation as 1 request per hour
+- For longer history, split the backfill into 8-day chunks.
+
+
+Check warehouse remains task status
+-----------------------------------
+- Method: GET
+- Path: /api/v1/warehouse_remains/tasks/{task_id}/status
+- Full URL: https://seller-analytics-api.wildberries.ru/api/v1/warehouse_remains/tasks/{task_id}/status
+- Description: returns the status of the warehouse remains report task
+
+Limits per seller account:
+- Personal: 1 request per 5 seconds
+- Personal interval: 5 seconds
+- Personal burst: 5 requests
+- Service: 1 request per 5 seconds
+- Service interval: 5 seconds
+- Service burst: 5 requests
+- Basic: 4 requests per 1 hour
+- Basic interval: 15 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- With a personal token, do not poll warehouse task status more often than once every 5 seconds.
+
+Observed behavior in practice:
+- WB can return 429 with a very large retry window even when the nominal method limit looks small.
+- We already observed seller-level responses with long waits for warehouse remains polling.
+- Example observed retry values: around 898 seconds.
+- This looks like an extra global limiter per seller account, not just the nominal per-method limit.
+- Because of this, warehouse sync commands should fail fast and print the requested wait time instead of sleeping silently.
+- In our real runs:
+  - report creation endpoint succeeded:
+    - GET /api/v1/warehouse_remains
+  - the limit hit on task status polling:
+    - GET /api/v1/warehouse_remains/tasks/{task_id}/status
+  - observed task ids:
+    - 06dc6241-173f-4114-8cf4-cc27fcee1aaf
+    - 7bbd7609-bf42-4b37-8e75-244030508c3c
+
+Check paid storage task status
+------------------------------
+- Method: GET
+- Path: /api/v1/paid_storage/tasks/{task_id}/status
+- Full URL: https://seller-analytics-api.wildberries.ru/api/v1/paid_storage/tasks/{task_id}/status
+- Description: returns the status of the paid storage report task
+
+Limits per seller account:
+- Personal: 1 request per 5 seconds
+- Personal interval: 5 seconds
+- Personal burst: 5 requests
+- Service: 1 request per 5 seconds
+- Service interval: 5 seconds
+- Service burst: 5 requests
+- Basic: 2 requests per 1 hour
+- Basic interval: 30 minutes
+- Basic burst: 2 requests
+
+Working rule for us:
+- Personal/service token:
+  - do not poll more often than once every 5 seconds
+- Basic token:
+  - polling is extremely expensive, so use sparse checks and fail fast on long waits
+- Like warehouse remains, the worker should print task status and stop instead of sleeping silently for long windows.
+
+Download paid storage report
+----------------------------
+- Method: GET
+- Path: /api/v1/paid_storage/tasks/{task_id}/download
+- Full URL: https://seller-analytics-api.wildberries.ru/api/v1/paid_storage/tasks/{task_id}/download
+- Description: downloads the paid storage report rows for a finished task
+
+Limits per seller account:
+- Personal: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 1 request
+- Service: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 1 request
+- Basic: 2 requests per 1 hour
+- Basic interval: 30 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - do not download more often than once per minute
+- Basic token:
+  - treat download as very expensive and separate it from task creation/status buckets
+- Store raw paid storage rows in PostgreSQL and build Sheets from DB afterwards, not directly from WB.
+
+
+feedbacks-api.wildberries.ru
+============================
+
+List feedbacks
+--------------
+- Method: GET
+- Path: /api/v1/feedbacks
+- Full URL: https://feedbacks-api.wildberries.ru/api/v1/feedbacks
+- Description: returns a list of feedbacks by filters
+- Notes:
+  - can fetch answered and unanswered feedbacks
+  - supports date sorting
+  - supports pagination
+
+Limits per seller account for the whole "Questions and reviews" category:
+- Personal: 3 requests per 1 second
+- Personal interval: 333 ms
+- Personal burst: 6 requests
+- Service: 3 requests per 1 second
+- Service interval: 333 ms
+- Service burst: 6 requests
+- Basic: 5 requests per 1 hour
+- Basic interval: 12 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- With a personal token, keep feedback requests sequential and do not exceed one request every 333 ms.
+- For one SKU, our current loader makes 2 requests:
+  - isAnswered=false
+  - isAnswered=true
+
+Observed behavior in practice:
+- WB can return 429 with seller-level text like: "Limited by global limiter, per seller".
+- We observed very large retry windows in headers for feedbacks:
+  - X-Ratelimit-Retry: 134
+  - X-Ratelimit-Retry: 720
+- We also observed a later fail-fast run with:
+  - status 429
+  - retry_after_sec: 154
+- This means the real effective limiter can be much stricter than the nominal 3 requests/sec.
+- This also suggests the limiter is tied to the seller account, not to IP.
+- Because of this, feedback sync commands should fail fast and print retry_after_sec instead of sleeping silently for many minutes.
+- In our real runs, the limit hit directly on:
+  - GET /api/v1/feedbacks
+
+
+statistics-api.wildberries.ru
+=============================
+
+Supplier orders
+---------------
+- Method: GET
+- Path: /api/v1/supplier/orders
+- Full URL: https://statistics-api.wildberries.ru/api/v1/supplier/orders
+- Description: returns raw order rows from WB Statistics API
+- Important response semantics:
+  - 1 row = 1 order row = 1 item unit = 1 fulfillment task
+  - this is not limited to one SKU; one response covers the whole seller account
+  - field `date` contains the order creation timestamp and is the right source for order-time heatmaps
+  - field `lastChangeDate` is for incremental sync cursoring, not for the heatmap itself
+  - field `srid` is the recommended stable order identifier
+  - field `gNumber` can be used to group several rows from the same customer basket/transaction
+- API modes:
+  - flag=1:
+    - returns all orders for the whole selected day
+    - good for day-by-day backfill
+  - flag=0 or omitted:
+    - returns rows with lastChangeDate >= dateFrom
+    - one response is conditionally limited to about 80000 rows
+    - if more rows exist, continue from the full lastChangeDate of the last row in the response
+- Data window:
+  - order information is stored by WB for 90 days from order creation
+- Data freshness:
+  - data is refreshed by WB about once every 30 minutes
+- Payment caveat:
+  - some orders without confirmed payment may be absent from this report
+  - to get all placed orders, WB recommends using the order feed in the seller cabinet
+
+Limits per seller account:
+- Personal token: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 10 requests
+- Service token: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 10 requests
+- Basic token: 1 request per 3 hours
+- Basic interval: 3 hours
+- Basic burst: 1 request
+
+Working rule for us:
+- For personal and service tokens, plan no more than 1 sustained request per minute.
+- The 10-request burst is only emergency headroom, not a sustained throughput target.
+- For basic tokens, plan no more than 1 request per 3 hours.
+- Keep a separate limiter bucket per seller account specifically for this path.
+- Current project usage:
+  - aggregated daily orders / SPP helpers
+  - future raw order-time heatmap
+
+Heatmap strategy for us:
+- Store raw rows in PostgreSQL, not only daily aggregates.
+- For the heatmap axis, use `date`:
+  - hour of day
+  - day of week
+  - heatmap day-of-week × hour
+- Decide metric per chart:
+  - count WB rows:
+    - "in what hours items are ordered"
+  - count unique `srid`:
+    - "in what hours unique orders are created"
+  - count unique `gNumber`:
+    - "in what hours customer baskets/transactions are created"
+- Best sync strategy:
+  - initial backfill:
+    - fetch day by day with flag=1 for the required period only
+  - nightly:
+    - use incremental sync with flag=0 and store the lastChangeDate cursor in DB
+
+Supplier sales
+--------------
+- Method: GET
+- Path: /api/v1/supplier/sales
+- Full URL: https://statistics-api.wildberries.ru/api/v1/supplier/sales
+- Description: returns raw sale and return rows from WB Statistics API
+- Important response semantics:
+  - 1 row = 1 sale/return row = 1 item unit = 1 fulfillment task
+  - this is not limited to one SKU; one response covers the whole seller account
+  - field `date` contains the sale timestamp and is the right source for sale-time heatmaps
+  - field `lastChangeDate` is for incremental sync cursoring, not for the heatmap itself
+  - field `saleID` identifies the sale/return row:
+    - `S...` = sale
+    - `R...` = return
+  - field `srid` is the stable order identifier across APIs
+  - field `gNumber` can be used to group rows from one customer basket/transaction
+- API modes:
+  - flag=1:
+    - returns all sales/returns for the whole selected day
+    - good for day-by-day backfill
+  - flag=0 or omitted:
+    - returns rows with lastChangeDate >= dateFrom
+    - one response is conditionally limited to about 80000 rows
+    - if more rows exist, continue from the full lastChangeDate of the last row in the response
+- Data window:
+  - sale information is stored by WB for 90 days from order creation
+- Data freshness:
+  - data is refreshed by WB about once every 30 minutes
+- Preliminary-data caveats:
+  - rows may be absent while payment is not confirmed, even if they later appear in realization report details
+  - `priceWithDisc` and `forPay` are simplified operational values and can differ from realization report fields
+- Financial caveats:
+  - `finishedPrice`, `priceWithDisc`, `forPay` may temporarily be 0 and can be backfilled by WB within 24 hours
+  - currency conversion can introduce rounding differences for non-seller-currency orders
+  - for exact finance, reconciliation and reporting, use realization report details instead
+
+Limits per seller account:
+- Personal token: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 1 request
+- Service token: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 1 request
+- Basic token: 1 request per 2 hours
+- Basic interval: 2 hours
+- Basic burst: 1 request
+
+Working rule for us:
+- For personal and service tokens, plan no more than 1 request per minute.
+- There is no useful burst headroom for sales: burst is also 1 request.
+- For basic tokens, plan no more than 1 request per 2 hours.
+- Keep a separate limiter bucket per seller account specifically for this path.
+
+Sales heatmap strategy for us:
+- Store raw sale rows in PostgreSQL, not only daily aggregates.
+- For the heatmap axis, use `date`:
+  - hour of day
+  - day of week
+  - heatmap day-of-week × hour
+- Decide metric per chart:
+  - count `saleID` starting with `S`:
+    - "in what hours sales happen"
+  - count `saleID` starting with `R`:
+    - "in what hours returns happen"
+  - count unique `srid` among sales:
+    - "in what hours unique successful buyouts happen"
+  - count unique `gNumber` among sales:
+    - "in what hours customer baskets convert to sales"
+- Best sync strategy:
+  - initial backfill:
+    - do not backfill 90 days of buyout statistics from `/api/v1/supplier/sales`
+    - with the current limit of 1 sales request per minute, a 90-day day-by-day backfill would take about 90 * 3 hours = 270 hours = 11.25 days of waiting
+    - when a spreadsheet is created for the first time, fetch the 90-day sales funnel instead
+    - write historical buyout statistics for those 90 days from the funnel data
+  - nightly:
+    - for each new day, take buyouts from the raw `/api/v1/supplier/sales` report
+    - count buyouts on the actual sale/buyout date from sales rows, not on the original order date
+    - this means buyout percentage can be above 100% when today's buyouts include orders created on previous days
+    - use incremental sync with flag=0 and store the lastChangeDate cursor in DB where practical
+    - the goal is to sync only the latest day for ongoing clients, not repeatedly rebuild the whole 90-day sales history from sales reports
+
+
+advert-api.wildberries.ru
+=========================
+
+Promotion count
+---------------
+- Method: GET
+- Path: /adv/v1/promotion/count
+- Full URL: https://advert-api.wildberries.ru/adv/v1/promotion/count
+- Description: returns seller campaign IDs grouped by type and status, with last-change dates
+
+Limits per seller account:
+- Personal token: 5 requests per 1 second
+- Personal interval: 200 ms
+- Personal burst: 5 requests
+- Service token: 5 requests per 1 second
+- Service interval: 200 ms
+- Service burst: 5 requests
+- Basic token: 4 requests per 1 hour
+- Basic interval: 15 minutes
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - safe pacing: no more than 1 request every 200 ms
+- Basic token:
+  - safe pacing: no more than 1 request every 15 minutes
+  - this is enough for occasional campaign discovery, but not for frequent retries
+
+Advert details
+--------------
+- Method: GET
+- Path: /api/advert/v2/adverts
+- Full URL: https://advert-api.wildberries.ru/api/advert/v2/adverts
+- Description: returns details for campaigns by status, payment type and campaign IDs
+
+Limits per seller account:
+- Personal token: 5 requests per 1 second
+- Personal interval: 200 ms
+- Personal burst: 5 requests
+- Service token: 5 requests per 1 second
+- Service interval: 200 ms
+- Service burst: 5 requests
+- Basic token: 1 request per 1 hour
+- Basic interval: 1 hour
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - safe pacing: no more than 1 request every 200 ms
+- Basic token:
+  - treat campaign-details refresh as 1 request per hour
+  - cache campaign metadata aggressively and avoid re-reading it during every sheet rebuild
+
+Fullstats
+---------
+- Method: GET
+- Path: /adv/v3/fullstats
+- Full URL: https://advert-api.wildberries.ru/adv/v3/fullstats
+- Description: returns campaign statistics regardless of campaign type
+- Request window:
+  - maximum period per request is 31 days
+- Campaign statuses:
+  - available for campaigns in statuses 7, 9 and 11
+
+Limits per seller account:
+- Personal token: 3 requests per 1 minute
+- Personal interval: 20 seconds
+- Personal burst: 1 request
+- Service token: 3 requests per 1 minute
+- Service interval: 20 seconds
+- Service burst: 1 request
+- Basic token: 1 request per 1 hour
+- Basic interval: 1 hour
+- Basic burst: 1 request
+
+Working rule for us:
+- Personal/service token:
+  - safe pacing: 1 request every 20 seconds
+- Basic token:
+  - safe pacing: 1 request per hour
+  - one request can cover at most 31 days, so a 90-day ad-stat backfill needs at least 3 requests and therefore at least 3 hours
+- This endpoint should have its own limiter, separate from funnel.
+
+
+common-api.wildberries.ru
+=========================
+
+Seller info
+-----------
+- Method: GET
+- Path: /api/v1/seller-info
+- Full URL: https://common-api.wildberries.ru/api/v1/seller-info
+
+Limits per seller account:
+- Personal: 1 request per 1 minute
+- Personal interval: 1 minute
+- Personal burst: 10 requests
+- Service: 1 request per 1 minute
+- Service interval: 1 minute
+- Service burst: 10 requests
+- Basic: 1 request per 24 hours
+- Basic interval: 24 hours
+- Basic burst: 1 request
+
+Working rule for us:
+- For basic token, this endpoint is effectively one-shot per day.
+- Use it sparingly for cabinet verification, not in normal sync loops.
+
+
+Operational strategy
+====================
+
+General rule
+------------
+- Do not mix nightly updates for active clients with initial backfill for new clients.
+- IP is not the main bottleneck here.
+- The main bottleneck is seller-level limiting per cabinet/account.
+
+Pipeline 1: nightly update
+--------------------------
+- Runs only for active clients.
+- Updates only the latest 7-14 days.
+- Rebuilds client-facing sheets from PostgreSQL cache.
+- Must have higher priority than any other sync job.
+- Best time window: night, for example 00:00-08:00.
+
+Pipeline 2: initial backfill
+----------------------------
+- Runs only for new clients.
+- Loads historical data, for example 90 days.
+- Writes raw data to PostgreSQL first.
+- Rebuilds sheets only after raw/cache data is ready.
+- Must be separate from nightly updates.
+- Best time window: day or a dedicated long background window, for example 08:00-23:00.
+
+Queue strategy
+--------------
+- Keep 2 separate queues:
+  - daily_updates
+  - initial_backfills
+- daily_updates always have higher priority.
+- initial_backfills should be pausable and resumable.
+
+Concurrency strategy
+--------------------
+- For one worker:
+  - nightly updates: many short tasks are fine
+  - initial backfill: no more than 1 new client at the same time
+- Reason:
+  - backfill duration is unpredictable
+  - seller-level limiter can stretch one client for hours
+  - one slow backfill must not block the nightly window
+
+Client lifecycle
+----------------
+- Suggested statuses:
+  - new
+  - backfilling
+  - active
+  - backfill_failed
+- Flow:
+  - after payment, client enters backfill queue
+  - after backfill completes, client becomes active
+  - only active clients participate in nightly updates
+
+Practical note
+--------------
+- 50 active clients per worker for nightly updates can still be realistic.
+- New-client 90-day backfills must be treated as a separate slow workload.
+
+
+marketplace-api.wildberries.ru
+==============================
+
+Seller warehouses list
+----------------------
+- Method: GET
+- Path: /api/v3/warehouses
+- Full URL: https://marketplace-api.wildberries.ru/api/v3/warehouses
+- Description: returns list of all seller warehouses with their IDs and delivery types
+
+Limits per seller account (shared with all marketplace warehouse/stock methods):
+- 1 min: 300 requests
+- Interval: 200 ms
+- Burst: 20 requests
+- One 409 response counts as 10 requests
+
+Working rule for us:
+- Very generous limit. Safe to call once per nightly update per client.
+- No separate Basic/Personal distinction — same limit for all token types.
+
+
+Seller warehouse stocks
+-----------------------
+- Method: POST
+- Path: /api/v3/stocks/{warehouseId}
+- Full URL: https://marketplace-api.wildberries.ru/api/v3/stocks/{warehouseId}
+- Description: returns FBS stock amounts per chrtId for a given seller warehouse
+- Request body: {"chrtIds": [array of up to 1000 chrtIds]}
+
+Limits per seller account (shared with all marketplace warehouse/stock methods):
+- 1 min: 300 requests
+- Interval: 200 ms
+- Burst: 20 requests
+- One 409 response counts as 10 requests
+
+Working rule for us:
+- Very generous limit. For a typical seller with <1000 SKUs, one request per warehouse is enough.
+- Call once per nightly update per client (after warehouse_remains).
+- No separate Basic/Personal distinction — same limit for all token types.
+- Requires chrtId → nmId mapping (available from paid_storage_daily table).

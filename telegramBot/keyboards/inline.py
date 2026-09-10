@@ -1,0 +1,148 @@
+"""
+Inline keyboard factories.
+
+Every function returns a ready-to-use InlineKeyboardMarkup.
+Callback data strings are intentionally simple to keep them under
+Telegram's 64-byte limit.
+"""
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from config import settings
+
+TABLE_ENABLE_GUIDE_URL = "https://telegra.ph/Kak-vklyuchit-tablicu-Prime-Seller-06-15"
+
+
+def main_menu_kb() -> InlineKeyboardMarkup:
+    """Main menu shown after /start."""
+    builder = InlineKeyboardBuilder()
+    if not settings.is_free_mode:
+        builder.row(
+            InlineKeyboardButton(text="💳 Подписаться", callback_data="subscribe"),
+        )
+    builder.row(
+        InlineKeyboardButton(
+            text="📊 Моя таблица" if not settings.is_free_mode else "📊 Открыть или создать таблицу",
+            callback_data="my_sheet",
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(text="❓ Как это работает", callback_data="how_it_works"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🆘 Поддержка", callback_data="support"),
+    )
+    if settings.is_free_mode:
+        builder.row(
+            InlineKeyboardButton(
+                text="🗑 Отключить WB / удалить аккаунт и данные",
+                callback_data="delete_account",
+            ),
+        )
+    return builder.as_markup()
+
+
+def subscribe_kb() -> InlineKeyboardMarkup:
+    """Shown on the subscription info screen."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="💳 Оплатить 2 000 ₽", callback_data="pay_now"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
+    )
+    return builder.as_markup()
+
+
+def payment_kb(confirmation_url: str) -> InlineKeyboardMarkup:
+    """Shown after a payment link is created — opens the YooKassa checkout."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="💳 Перейти к оплате", url=confirmation_url),
+    )
+    builder.row(
+        InlineKeyboardButton(text="🔄 Проверить оплату", callback_data="check_payment"),
+        InlineKeyboardButton(text="❌ Отменить", callback_data="cancel_payment"),
+    )
+    return builder.as_markup()
+
+
+def sheet_kb(sheet_url: str, *, allow_change_key: bool = True) -> InlineKeyboardMarkup:
+    """Buttons to open the sheet and stay inside the inline menu flow."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="📊 Открыть мою аналитику", url=sheet_url),
+    )
+    if settings.is_free_mode:
+        builder.row(
+            InlineKeyboardButton(
+                text="📖 Как включить таблицу",
+                url=TABLE_ENABLE_GUIDE_URL,
+            ),
+        )
+    if allow_change_key:
+        builder.row(
+            InlineKeyboardButton(text="🔑 Сменить API-ключ", callback_data="change_wb_key"),
+        )
+    builder.row(
+        InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
+    )
+    return builder.as_markup()
+
+
+def renew_kb() -> InlineKeyboardMarkup:
+    """Shown when the subscription has expired."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="🔄 Продлить подписку", callback_data="pay_now"),
+    )
+    return builder.as_markup()
+
+
+def support_kb() -> InlineKeyboardMarkup:
+    """Opens the support chat."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="💬 Написать в поддержку",
+            url=f"https://t.me/{settings.support_username}",
+        )
+    )
+    builder.row(
+        InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
+    )
+    return builder.as_markup()
+
+
+def back_to_main_kb() -> InlineKeyboardMarkup:
+    """Single back button for lightweight info screens."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
+    )
+    return builder.as_markup()
+
+
+def delete_account_confirmation_kb() -> InlineKeyboardMarkup:
+    """Irreversible account deletion confirmation."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="⚠️ Да, удалить всё",
+            callback_data="confirm_delete_account",
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(text="◀️ Отмена", callback_data="back_to_main"),
+    )
+    return builder.as_markup()
+
+
+def restart_after_delete_kb() -> InlineKeyboardMarkup:
+    """Let a deleted user create a fresh account later."""
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(text="Начать заново", callback_data="back_to_main"),
+    )
+    return builder.as_markup()

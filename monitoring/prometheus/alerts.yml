@@ -1,0 +1,70 @@
+groups:
+  - name: wbstatistic
+    rules:
+      - alert: ServiceDown
+        expr: |
+          absent(namedprocess_namegroup_num_procs{groupname="sheets-worker"})
+          or absent(namedprocess_namegroup_num_procs{groupname="postgres"})
+          or absent(wb_remote_bot_up{service="wb-prime-seller-rnp-bot",groupname="free-telegram-bot"})
+          or wb_remote_bot_up{service="wb-prime-seller-rnp-bot",groupname="free-telegram-bot"} != 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A WB Statistic service process is down"
+
+      - alert: WorkerUnavailable
+        expr: up{job="sheets-worker"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sheets worker metrics endpoint is unavailable"
+
+      - alert: PostgreSQLUnavailable
+        expr: pg_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL exporter cannot connect to the database"
+
+      - alert: HighCpuUsage
+        expr: 100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100 > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU usage is above 90%"
+
+      - alert: HighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory usage is above 90%"
+
+      - alert: LowDiskSpace
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 15% disk space remains"
+
+      - alert: GoogleSheetsQuotaBackoff
+        expr: increase(wb_google_sheets_backoffs_total{reason="quota"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Google Sheets API quota backoff occurred"
+
+      - alert: WorkerHighErrorRate
+        expr: sum(rate(wb_http_requests_total{status=~"5.."}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sheets worker is returning elevated 5xx errors"

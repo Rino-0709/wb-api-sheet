@@ -1,0 +1,9 @@
+[Unit]
+Description=Activate CrownSeller TLS after DNS propagation
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/crownseller-tls
+ExecStart=/usr/local/sbin/activate-crownseller-tls

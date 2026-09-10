@@ -1,0 +1,32 @@
+[Unit]
+Description=WB Sheets Reduced Worker
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=wbstatistic
+Group=wbstatistic
+WorkingDirectory=/opt/wbstatistic/sheetsStatistic
+ExecStart=/opt/wbstatistic/sheetsStatistic/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/opt/wbstatistic
+UMask=0027
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/wbstatistic/sheetsStatistic/.cache
+ReadWritePaths=/opt/wbstatistic/sheetsStatistic/logs
+ReadWritePaths=/opt/wbstatistic/sheetsStatistic/tmp
+ReadWritePaths=/opt/wbstatistic/sheetsStatistic/google_token.json
+ReadWritePaths=/var/log/wbstatistic
+
+StandardOutput=append:/var/log/wbstatistic/sheets-worker.log
+StandardError=append:/var/log/wbstatistic/sheets-worker.err.log
+
+[Install]
+WantedBy=multi-user.target

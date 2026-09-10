@@ -1,0 +1,200 @@
+"""
+HTTP client for communicating with the sheetsStatistic backend service.
+
+The backend receives the encrypted WB API key and user_id, creates a
+Google Sheet, and returns the sheet URL.
+
+All requests carry an ``X-API-Key`` header for simple authentication.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional
+
+import aiohttp
+from loguru import logger
+
+from config import settings
+
+
+@dataclass
+class SheetCreationResult:
+    success: bool
+    sheet_url: Optional[str] = None
+    existing_sheet: bool = False
+    error: Optional[str] = None
+
+
+@dataclass
+class SheetStatusResult:
+    success: bool
+    sheet_url: Optional[str] = None
+    spreadsheet_id: Optional[str] = None
+    sheet_runtime_status: Optional[str] = None
+    share_ready: bool = False
+    is_active: bool = False
+    needs_key_refresh: bool = False
+    apps_script_configured: bool = False
+    error: Optional[str] = None
+
+
+@dataclass
+class AccountDeletionResult:
+    success: bool
+    deleted: bool = False
+    error: Optional[str] = None
+
+
+class BackendService:
+    """Async HTTP client for the sheetsStatistic service."""
+
+    def __init__(self) -> None:
+        self._base_url = settings.backend_url.rstrip("/")
+        self._api_key = settings.backend_api_key.get_secret_value()
+        self._session: Optional[aiohttp.ClientSession] = None
+
+    # ── Session lifecycle ─────────────────────────────────────────────────────
+
+    async def start(self) -> None:
+        """Create the shared aiohttp session. Call once at startup."""
+        if self._session and not self._session.closed:
+            return
+        self._session = aiohttp.ClientSession(
+            headers={
+                "X-API-Key": self._api_key,
+                "Content-Type": "application/json",
+            },
+            timeout=aiohttp.ClientTimeout(total=30),
+        )
+        logger.info("BackendService HTTP session started")
+
+    async def stop(self) -> None:
+        """Close the shared aiohttp session. Call on shutdown."""
+        if self._session and not self._session.closed:
+            await self._session.close()
+            logger.info("BackendService HTTP session closed")
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    async def create_sheet(
+        self,
+        user_id: int,
+        encrypted_wb_key: str,
+        *,
+        platform_username: str | None = None,
+        display_name: str | None = None,
+    ) -> SheetCreationResult:
+        """
+        Send the encrypted WB API key to the backend and get back a sheet URL.
+
+        The backend is responsible for:
+        1. Decrypting the key.
+        2. Calling the WB Statistics API.
+        3. Creating / updating the Google Sheet.
+        4. Returning the Google Sheet URL.
+        """
+        if self._session is None:
+            await self.start()
+
+        payload = {
+            "user_id": user_id,
+            "wb_api_key_encrypted": encrypted_wb_key,
+            "platform_username": platform_username,
+            "display_name": display_name,
+        }
+
+        logger.info(f"Sending create_sheet request to backend for user_id={user_id}")
+
+        try:
+            async with self._session.post(
+                f"{self._base_url}/api/v1/sheets/create",
+                json=payload,
+            ) as resp:
+                if resp.status == 200:
+                    data: dict = await resp.json()
+                    sheet_url: str = data["sheet_url"]
+                    logger.info(
+                        f"Backend returned sheet_url for user_id={user_id}: {sheet_url}"
+                    )
+                    return SheetCreationResult(
+                        success=True,
+                        sheet_url=sheet_url,
+                        existing_sheet=bool(data.get("existing_sheet")),
+                    )
+                else:
+                    text = await resp.text()
+                    logger.error(
+                        f"Backend error {resp.status} for user_id={user_id}: {text}"
+                    )
+                    return SheetCreationResult(
+                        success=False,
+                        error=f"Backend returned {resp.status}: {text[:200]}",
+                    )
+        except aiohttp.ClientError as exc:
+            logger.error(f"Network error calling backend for user_id={user_id}: {exc}")
+            return SheetCreationResult(success=False, error=str(exc))
+
+    async def get_sheet_status(self, user_id: int) -> SheetStatusResult:
+        if self._session is None:
+            await self.start()
+
+        try:
+            async with self._session.get(
+                f"{self._base_url}/api/v1/sheets/status/{user_id}",
+            ) as resp:
+                if resp.status == 200:
+                    data: dict = await resp.json()
+                    return SheetStatusResult(
+                        success=True,
+                        sheet_url=data.get("sheet_url"),
+                        spreadsheet_id=data.get("spreadsheet_id"),
+                        sheet_runtime_status=data.get("sheet_runtime_status"),
+                        share_ready=bool(data.get("share_ready")),
+                        is_active=bool(data.get("is_active")),
+                        needs_key_refresh=bool(data.get("needs_key_refresh")),
+                        apps_script_configured=bool(data.get("apps_script_configured")),
+                    )
+                text = await resp.text()
+                logger.error(
+                    f"Backend status error {resp.status} for user_id={user_id}: {text}"
+                )
+                return SheetStatusResult(
+                    success=False,
+                    error=f"Backend returned {resp.status}: {text[:200]}",
+                )
+        except aiohttp.ClientError as exc:
+            logger.error(f"Network error calling backend status for user_id={user_id}: {exc}")
+            return SheetStatusResult(success=False, error=str(exc))
+
+    async def delete_account(self, user_id: int) -> AccountDeletionResult:
+        """Permanently remove a free-service account and its data."""
+        if self._session is None:
+            await self.start()
+
+        try:
+            async with self._session.post(
+                f"{self._base_url}/api/v1/sheets/delete-account",
+                json={"user_id": user_id, "service_mode": "free_rnp"},
+                timeout=aiohttp.ClientTimeout(total=180),
+            ) as resp:
+                if resp.status == 200:
+                    data: dict = await resp.json()
+                    return AccountDeletionResult(
+                        success=True,
+                        deleted=bool(data.get("deleted")),
+                    )
+                text = await resp.text()
+                logger.error(
+                    f"Backend account deletion error {resp.status} "
+                    f"for user_id={user_id}: {text}"
+                )
+                return AccountDeletionResult(
+                    success=False,
+                    error=f"Backend returned {resp.status}: {text[:200]}",
+                )
+        except aiohttp.ClientError as exc:
+            logger.error(
+                f"Network error deleting account for user_id={user_id}: {exc}"
+            )
+            return AccountDeletionResult(success=False, error=str(exc))

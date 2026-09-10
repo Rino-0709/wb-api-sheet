@@ -1,0 +1,383 @@
+Требования к листу "РНП по склейке"
+=====================================
+
+Лист `РНП по склейке` показывает агрегированную аналитику по выбранной склейке
+(группа артикулов из листа "Мои товары" с активным флагом). Пользователь работает
+с тремя элементами управления: dropdown в A1 (выбор склейки), поля B3:C3 на
+листе "Дата" (выбор отчётного месяца/года), и кнопка обновления Apps Script.
+
+Этот файл — эталонный список требований, по которому проверяется корректность
+конструктора `_create_rnp_cluster_sheet` в `services/sheets/master_builder.py`.
+
+
+## 0. Терминология
+
+- **Склейка** — группа артикулов с одинаковым groupId на листе "Мои товары"
+  (столбец E/F/G), у которых столбец P=TRUE.
+- **Member** — конкретный артикул внутри склейки (vendor_code из M, nm_id из H).
+- **Период отчёта** — диапазон дат [date_from .. date_to], где
+  date_from = max(B2 на "Дата", 1 число выбранного месяца) и
+  date_to = min(сегодня, последний день выбранного месяца).
+- **Дневной столбец** — один день из периода (kind="day").
+- **Недельный столбец** — итог по неделе пн-вс (kind="week"), всегда стоит ПОСЛЕ
+  воскресенья (или после последнего дня периода, если неделя неполная).
+- **Helper** — таблица служебных формул на скрытом листе `_Технический`
+  (A4:D33). Заменяет прежнюю helper-зону внутри РНП по склейке.
+- **Section row** — строка-заголовок раздела (синий фон, bold), не имеет
+  ни данных, ни сводки в C/D.
+- **Blank row** — пустая строка-разделитель между секциями: НЕТ "-" в C/D и
+  в дневных столбцах. Только белый фон + границы.
+- **Detail row** — строка с данными конкретного member'а (одной из артикулов
+  склейки). Скрыта внутри row group до раскрытия.
+
+
+## 1. Размер и структура листа
+
+- gridProperties.rowCount = **ровно 814** (никаких строк ниже — даже пустых).
+- gridProperties.columnCount = **last_col_idx** (без зазора для helper).
+- frozenRowCount = 5, frozenColumnCount = 4.
+- Лист помечен tab color: тёмно-зелёный.
+
+### Шапка (rows 1-5)
+
+| Range  | Содержимое                                                |
+|--------|-----------------------------------------------------------|
+| A1:B2  | merge — название склейки (значение из dropdown)           |
+| A3:B5  | merge — формула TEXTJOIN(", ", TRUE, '_Технический'!B4:B33) |
+| C5     | "Итого:" (bold)                                           |
+| D5     | "1 заказ:" (bold)                                         |
+| E1:E3  | per-column merge (пусто, белый фон) — для каждого day/week |
+| E4+    | даты (DATE serial), формат `dd.mm.yyyy`                   |
+| E5+    | =TEXT(колонка4;"dddd") — дни недели прописью              |
+
+Для **недельного** столбца:
+- row 4: текст вида `01.05-07.05` (это string, не дата)
+- row 5: строка `неделя`
+
+Размеры:
+- Row 1, 2: 21px
+- Row 3: 37px
+- Row 4: 40px
+- Row 5: 34px
+
+Ширины колонок:
+- A: 303px, B: 217px, C: 117px, D: 104px
+- E.. (data zone): **100px** для каждой
+- Helper-колонок на этом листе **больше нет** (живут на `_Технический`).
+
+
+## 2. Dropdown в A1 (выбор склейки)
+
+- DataValidation на range A1:B2 (т.к. merged):
+  ```
+  type: ONE_OF_RANGE
+  values: ['_Технический'!$A$4:$A]
+  showCustomUi: TRUE
+  strict: TRUE
+  ```
+- Стабильный диапазон — никогда не меняется.
+- Содержимое `'_Технический'!A4:A` формируется формулой
+  `=ARRAY_CONSTRAIN(UNIQUE({...FILTER(Мои товары!E:E ...)...}); 500; 1)` —
+  список уникальных groupId из листа "Мои товары" с фильтром P=TRUE.
+
+
+## 3. Helper-зона на листе `_Технический`
+
+Helper-формулы живут на отдельном hidden-листе `_Технический` (создаётся
+вручную из шаблона, не конструктором). Layout:
+
+| Range  | Содержимое                                              |
+|--------|---------------------------------------------------------|
+| A4:A   | UNIQUE список groupId (источник dropdown'а в A1)        |
+| B4:B33 | vendor_code'ы выбранной склейки (TEXTJOIN на A3)        |
+| C4:C33 | nm_id'ы выбранной склейки (per-member детализация)      |
+| D4:D33 | себестоимости member'ов                                 |
+
+Лимит на vendor/nm_id/cost — 30 строк (= не более 30 артикулов в склейке).
+На UNIQUE групп лимита нет (`A4:A`).
+
+**Преимущества выноса:**
+- Helper никогда не сталкивается с зоной данных РНП по склейке.
+- Конструктор не делает hide/unhide колонок и не пересчитывает helper-координаты
+  при смене периода/селектора.
+- A1 dropdown ссылается на стабильный диапазон `'_Технический'!$A$4:$A`.
+
+Конструктор при каждой пересборке (любой режим) перезаписывает 4 формулы в
+ячейках A4/B4/C4/D4 на `_Технический`. Если листа нет — write упадёт с warning,
+но build продолжится. Лист гарантированно существует в шаблоне.
+
+`gridProperties.columnCount` РНП по склейке теперь = `last_col_idx` (без зазора
+для helper'а). Старая helper-зона на листе больше не используется.
+
+
+## 4. Период отчёта (выбор даты)
+
+- Период берётся **только** из листа "Дата" (B3=месяц, C3=год). На самом
+  листе "РНП по склейке" собственного выбора даты нет.
+- date_from = max(B2 листа "Дата", 1-е число месяца B3/C3).
+- date_to = min(today, последний день месяца B3/C3).
+- При смене даты на "Дата" → onEdit запускает API → пересборка с
+  skip_formatting=True (см. раздел 12).
+
+
+## 5. Недельные столбцы
+
+- Появляются ПОСЛЕ воскресенья (или после последнего дня периода).
+- Фон зелёный rgb(182, 215, 168) на ВСЮ высоту столбца **с row 4 включительно**
+  (rows 1-3 остаются БЕЛЫМИ).
+- Ширина 100px (одинакова с дневными — для единообразия после смены периода).
+- Row 4: текст диапазона `dd.mm-dd.mm`. Row 5: строка `неделя`.
+- Формулы: SUM/AVERAGE/MAX по дням этой недели в зависимости от типа метрики
+  (см. раздел 8).
+- numberFormat для week-cells на metric-row: ТАКОЙ ЖЕ как у обычных day-cells
+  (`#,##0.00` для money/float, `0.00"%"` для процентных, `#,##0` для count).
+
+
+## 6. Sparklines (столбец B)
+
+- B6:B<total_rows> для всех metric rows, кроме section/blank/no_summary.
+- Стиль: column chart, цвет `#2F6BFF`, highcolor `#0B5394`, lowcolor `#9AA0A6`.
+- Параметры: empty=zero, nan=convert, ymin=0, axis=TRUE, axiscolor=#BDBDBD.
+- Обёрнуты в `=IF($A$1="";"";IFERROR(SPARKLINE(...);""))`.
+
+
+## 7. Столбцы C и D (Итого / 1 заказ)
+
+- Итого (C):
+  - Для **суммируемых** метрик:
+    `=ЕСЛИОШИБКА(СУММПРОИЗВ((E$5:last$5<>"неделя") * (ЕЧИСЛО(E:last)) * E:last); "-")`
+  - Для **средних** метрик (avg_like_keys: drr_orders, conv_cart, и т.д.):
+    `=ЕСЛИОШИБКА(СУММПРОИЗВ(...) / СУММПРОИЗВ((<>"неделя") * ЕЧИСЛО(...) * (...<>0)); "-")`
+- 1 заказ (D):
+  - Для большинства метрик:
+    `=ЕСЛИОШИБКА(ЕСЛИ(C{row}="-"; "-"; C{row} / СУММПРОИЗВ((E$5:last$5<>"неделя")*(ЕЧИСЛО(E:last)))); "-")`
+  - Для avg_like_keys: `="-"` (1-заказное среднее не имеет смысла).
+- C/D **не считают недельные столбцы** (фильтр `E$5<>"неделя"`).
+- Все формулы обёрнуты в `=IF($A$1="";"";...)`.
+- numberFormat C/D наследует тот же формат, что и соответствующая metric row.
+
+
+## 8. Формулы в дневных столбцах
+
+- Каждая формула — `=IF($A$1="";"";<тело>)`.
+- Агрегатные строки: `SUM` по diapason detail-блока этого members.
+- Detail-строки: значения из БД (raw values), записываются через
+  values.batchUpdate с RAW.
+- Расчётные строки (ДРР, CPC, CTR, и т.д.): деления через `_safe_div` обёртку,
+  которая возвращает `"-"` если знаменатель 0 или `NaN`.
+- В формулах используются ссылки `$A$1` и относительные `{col}{row_by_key[...]}`.
+- Все деления и AVERAGE обёрнуты в `ЕСЛИОШИБКА(...; "-")` или
+  `IF(AND(ISNUMBER(x); x>0); ...; "-")`.
+
+### Числовые форматы по типам метрик
+
+- `money_keys` → `#,##0.00` — заказы в руб., расходы, средний чек, и т.д.
+- `pct_keys` → `0.00"%"` — конверсия, ДРР, CTR, рейтинг.
+- `float_keys` → `#,##0.00` — цены, ставки.
+- `count_keys` (всё остальное) → `#,##0` — штуки.
+
+**Эти форматы должны применяться к ВСЕМ ячейкам метрики**: дневным,
+недельным, и C/D.
+
+
+## 9. Цветовые градиенты (conditional formatting)
+
+- Применяются к строкам:
+  - 6 (заказов, шт)
+  - 69 (ДРР от заказов)
+  - 237 (расходы на рекламу)
+  - 582 (CPO)
+  - 752 (ROI)
+  - 784 (ЧП за день)
+- Цвета: GREEN rgb(33,222,69), YELLOW rgb(255,242,102), RED rgb(255,140,115).
+- Только на data zone (E.. last_col), не на C/D.
+
+
+## 10. Группировки строк
+
+- Detail-блоки сворачиваются под агрегатную строку.
+- Конкретные группировки задаются статически в коде; не зависят от даты/склейки.
+- При full rebuild: deleteDimensionGroup для всех существующих групп
+  (deepest first), затем addDimensionGroup для новых.
+- При смене даты или склейки: группы НЕ пересоздаются.
+
+
+## 11. Section rows и Blank rows (обязательная пустота)
+
+Section rows (синий фон, bold) — заголовки разделов.
+
+Blank rows — **должны быть полностью пустыми**: ни "-", ни 0, ни формулы,
+никаких раскрытых значений в C/D и дневных столбцах. Только белый фон + границы.
+
+Подтверждённый список blank rows:
+- 230, 234, 236, 331, 580, 581, 644, 645, 709, 737, 739, 741
+
+Section rows перечислены в `section_rows` set в коде; добавление новых
+секций требует обновления этого set.
+
+
+## 12. Режимы пересборки
+
+Конструктор `_create_rnp_cluster_sheet` имеет 3 режима, выбираемых флагами
+`fast_values_only` и `skip_formatting`:
+
+### A. Full build (fast_values_only=False, skip_formatting=False)
+
+Полная сборка с нуля. Запускается:
+- При создании spreadsheet'а первый раз
+- При API-запросе с `force_full=true` И флагом полной перестройки
+
+Что делается:
+1. Очистить старый helper-диапазон (`K1:ZZ500`).
+2. Записать labels в столбец A.
+3. Построить formula_matrix (n_rows × n_data_cols), записать chunks по 100 rows.
+4. Записать raw данные из БД (db_override_data).
+5. Записать формулы (sparklines + C/D).
+6. Применить ВСЁ форматирование: borders, fonts, backgrounds, numberFormats,
+   merges, dimension groups, column widths, row heights, conditional formatting.
+7. Установить hiddenByUser=TRUE для helper-колонок.
+8. Установить data validation на A1:B2.
+9. Установить gridProperties (columnCount, rowCount, frozenRow/Col).
+
+Время: ~70-90 секунд.
+
+### B. Date-change rebuild (fast_values_only=False, skip_formatting=True)
+
+Период изменился (смена даты на листе "Дата"). Запускается:
+- При API `force_full=true` (мапится в `skip_formatting=True`)
+- При onEdit на B3/C3 листа "Дата"
+
+Что делается:
+1. Сначала идёт full path до записи raw + формул, **потом** ветка skip_formatting.
+2. resize_requests:
+   - updateSheetProperties: новый columnCount = last_col_idx
+   - setDataValidation на A1:B2 (`'_Технический'!$A$4:$A`)
+   - **unhide** колонок [4..last_col_idx) — на случай если что-то осталось скрытым
+     из прежних версий (когда helper жил тут)
+   - Ширина 100px для всех data-колонок [4..last_col_idx)
+   - Очистить фон data zone в белый
+   - **repeatCell row 4: numberFormat dd.mm.yyyy** + bold/center
+   - **repeatCell row 5: numberFormat TEXT** + center
+   - **per-metric repeatCell**: numberFormat для каждой data row + соответствующая C/D
+   - Зелёный фон для week-колонок (с row 4)
+   - Section rows: синий фон + bold
+3. Записать date_change_data (даты, дни недели, sparklines, C/D — НО НЕ
+   formula_rows, чтобы не перезаписать raw values).
+4. Очистить C1:D3 (на случай если там осталось от старого layout).
+
+Что НЕ трогается: метки строк (A), helper-формулы, borders, fonts, row groups,
+conditional formatting (они персистентны).
+
+Время: ~15-20 секунд.
+
+### C. Selector-change (fast_values_only=True, skip_formatting=False)
+
+Смена склейки в A1. Запускается:
+- onEdit на A1 → Apps Script → API
+- API `force_full=false` (мапится в `fast_values_only=True`)
+
+Что делается:
+1. Записать raw данные из БД для нового selectора (db_override_data).
+2. Записать formula_override_data (если есть detail-формулы).
+3. Helper-данные перерисовываются автоматически: формулы на `_Технический`
+   ссылаются на $A$1 РНП по склейке и пересчитываются.
+4. setDataValidation на A1:B2 (`'_Технический'!$A$4:$A`).
+
+Что НЕ трогается: метки, формулы дневных столбцов (они пересчитаются сами),
+sparklines, C/D, форматирование, group rows, helper-формулы.
+
+Время: ~10-13 секунд.
+
+
+## 13. Очистка старых артефактов
+
+При любом режиме пересборки:
+- Очищать **только** `last_col_idx+1..ZZ` (узко справа от данных).
+- Helper больше не на этом листе, поэтому широкая очистка `K1:ZZ500` не нужна.
+- Это снимает зависимость от helper_gap и устраняет регрессии класса R1
+  (helper в видимой зоне).
+
+
+## 14. Apps Script интеграция
+
+- onEdit "РНП по склейке" A1 → `refreshClusterSheetFromApi_(spreadsheetId, "selector")`
+  → POST `/api/v1/sheets/refresh-rnp-cluster` `{force_full: false}`.
+- onEdit "Дата" B3/C3 → `refreshDateDependentFromApi_(spreadsheetId)`
+  → POST `/api/v1/sheets/refresh-rnp-cluster` `{force_full: true}` (для всех зависимых листов).
+- Apps Script использует installable trigger (UrlFetchApp permissions).
+- API key хранится в Script Properties.
+
+
+## 15. Гарантии корректности (что проверяется в каждой сборке)
+
+После каждой сборки эти инварианты должны выполняться:
+
+1. **gridColumnCount = last_col_idx** (helper не на этом листе).
+2. **A1 dataValidation ссылается на `'_Технический'!$A$4:$A`** (стабильно).
+3. **Технический лист `_Технический` существует и содержит helper-формулы** в
+   ячейках A4/B4/C4/D4 (если нет — refresh залогирует warning, но не упадёт).
+4. **Row 4 везде в формате dd.mm.yyyy** для day-cells, TEXT для week-cells.
+5. **Row 5 везде TEXT** (день недели или "неделя").
+6. **Numerical format ВСЕХ metric-cells (день/неделя/C/D) соответствует типу
+   метрики** (money/pct/float/count).
+7. **Blank rows полностью пустые** (нет "-" в C/D и дневных столбцах).
+8. **Section rows** имеют синий фон + bold.
+9. **Sparklines в B6..B<total_rows> заданы** для всех metric rows.
+10. **C/D формулы** заданы для всех non-blank, non-section, non-no_summary rows.
+11. **rowCount = 814 ровно**, ничего ниже.
+
+
+## 16. Workflow проверки
+
+При любых сомнениях про корректность одной из сборок: сделать API-вызов
+с force_full=true и через MCP `get_sheet_data` (с include_grid_data=true)
+проверить инварианты раздела 15 на live spreadsheet
+`<TEST_SPREADSHEET_ID>`.
+
+Endpoints:
+- API: `POST http://localhost:8000/api/v1/sheets/refresh-rnp-cluster`
+- Header: `X-API-Key: <scoped spreadsheet token>`
+- Body: `{"spreadsheet_id":"...","force_full":<bool>}`
+  - true → fast_values_only=False, skip_formatting=True (date-change)
+  - false → fast_values_only=True, skip_formatting=False (selector)
+- На сервере: `/tmp/req.json` (force_full=true), `/tmp/req_fast.json` (force_full=false)
+- Production host and SSH credentials must be supplied explicitly for the new infrastructure.
+- Worker: `wb-sheets-worker`
+- Логи: `/var/log/wbstatistic/sheets-worker.log`
+- Путь к коду: `/opt/wbstatistic/sheetsStatistic/`
+
+
+## 17. История регрессий (что уже ломалось — НЕ повторять)
+
+- **R1 [resolved]**: При period-shrink helper попадал в видимую зону (T-W),
+  dropdown ссылался на старый BC. **Окончательно решено вынесением helper'а
+  на отдельный лист `_Технический`.** Регрессия физически невозможна.
+
+- **R2**: На skip_formatting path не выставлялся numberFormat для row 4,
+  даты показывались как `46147` (raw serial). Решено: добавлен repeatCell
+  row 4 с numberFormat `dd.mm.yyyy` + row 5 с TEXT.
+
+- **R3**: Недельные ячейки показывали длинные float'ы. Причина: на
+  skip_formatting path не применялся per-metric numberFormat. Решено:
+  добавлен цикл по entries → repeatCell numberFormat для всей data zone
+  + C/D на каждой metric row.
+
+- **R4**: На fast path (selector) clear `K1:ZZ500` стирал формулы дневных
+  столбцов (они на fast path не перезаписываются). Решено: на fast path
+  clear узко в `last_col_idx+1..ZZ`. После выноса helper'а на технический
+  лист — clear узко на всех путях.
+
+- **R5**: Большая matrix (49 cols × 809 rows ≈ 40K cells) частично теряется
+  при USER_ENTERED batch-write → формулы пропадают через несколько строк.
+  Решено: chunked write по 100 rows на batch.
+
+- **R6**: На skip_formatting path formula_rows дублировались в записи →
+  затирали raw values (orders_qty=39 → пусто). Решено: формулы НЕ
+  дублируются на этом пути (они уже записаны в full-build шаге).
+
+
+## 18. Что ещё НЕ реализовано / открытые вопросы
+
+(этот раздел дополняется по ходу обсуждения с пользователем)
+
+- ?

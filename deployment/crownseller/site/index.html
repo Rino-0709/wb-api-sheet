@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="CrownSeller — аналитика Wildberries в персональной Google Таблице.">
+  <title>CrownSeller — аналитика Wildberries</title>
+  <style>
+    :root {
+      --ink: #17201b;
+      --muted: #657069;
+      --paper: #f4f1e8;
+      --card: rgba(255, 253, 247, 0.78);
+      --line: rgba(23, 32, 27, 0.14);
+      --accent: #dd5b32;
+      --leaf: #2f684c;
+      --shadow: 0 28px 80px rgba(45, 54, 45, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 10% 4%, rgba(221, 91, 50, 0.16), transparent 27rem),
+        radial-gradient(circle at 92% 24%, rgba(47, 104, 76, 0.17), transparent 30rem),
+        var(--paper);
+      font-family: "Trebuchet MS", "Gill Sans", sans-serif;
+      line-height: 1.55;
+    }
+
+    body::before {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      content: "";
+      opacity: 0.28;
+      background-image: repeating-linear-gradient(
+        90deg,
+        transparent 0,
+        transparent 79px,
+        rgba(23, 32, 27, 0.035) 80px
+      );
+      pointer-events: none;
+    }
+
+    a { color: inherit; }
+    .shell {
+      width: min(1160px, calc(100% - 40px));
+      margin: 0 auto;
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 28px 0;
+    }
+
+    .brand {
+      display: flex;
+      gap: 11px;
+      align-items: center;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 23px;
+      font-weight: 700;
+      text-decoration: none;
+      letter-spacing: -0.02em;
+    }
+
+    .crown {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border: 1px solid var(--ink);
+      border-radius: 50%;
+      color: var(--paper);
+      background: var(--ink);
+      font-size: 18px;
+    }
+
+    .nav-link {
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .hero {
+      display: grid;
+      min-height: 660px;
+      align-items: center;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 72px;
+      padding: 68px 0 110px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 22px;
+      color: var(--leaf);
+      font-size: 13px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+    }
+
+    .eyebrow::before {
+      width: 34px;
+      height: 2px;
+      content: "";
+      background: currentColor;
+    }
+
+    h1 {
+      max-width: 760px;
+      margin: 0 0 26px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(53px, 7vw, 92px);
+      font-weight: 500;
+      line-height: 0.96;
+      letter-spacing: -0.055em;
+    }
+
+    h1 em {
+      color: var(--accent);
+      font-weight: 500;
+    }
+
+    .lead {
+      max-width: 650px;
+      margin: 0 0 34px;
+      color: var(--muted);
+      font-size: clamp(18px, 2vw, 22px);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .button {
+      display: inline-flex;
+      min-height: 52px;
+      align-items: center;
+      justify-content: center;
+      padding: 0 24px;
+      border: 1px solid var(--ink);
+      border-radius: 4px;
+      font-weight: 800;
+      text-decoration: none;
+      transition: transform 160ms ease, box-shadow 160ms ease;
+    }
+
+    .button:hover { transform: translateY(-2px); }
+    .button-primary {
+      border-color: var(--accent);
+      color: white;
+      background: var(--accent);
+      box-shadow: 0 14px 30px rgba(167, 56, 32, 0.2);
+    }
+    .button-secondary { background: rgba(255, 255, 255, 0.26); }
+
+    .sheet {
+      position: relative;
+      overflow: hidden;
+      padding: 24px;
+      border: 1px solid rgba(23, 32, 27, 0.12);
+      border-radius: 20px;
+      background: var(--card);
+      box-shadow: var(--shadow);
+      transform: rotate(1.7deg);
+      backdrop-filter: blur(14px);
+      animation: arrive 700ms ease-out both;
+    }
+
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 26px;
+    }
+
+    .dots { display: flex; gap: 7px; }
+    .dots i {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--line);
+    }
+
+    .live {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--leaf);
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .live::before {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      content: "";
+      background: #4f9f74;
+      box-shadow: 0 0 0 5px rgba(79, 159, 116, 0.13);
+    }
+
+    .metric-main {
+      padding: 25px;
+      border-radius: 12px;
+      color: #f8f5ec;
+      background: var(--ink);
+    }
+
+    .metric-label {
+      color: rgba(248, 245, 236, 0.62);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    .metric-value {
+      margin: 8px 0 2px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 50px;
+      line-height: 1;
+    }
+
+    .bars {
+      display: flex;
+      height: 120px;
+      align-items: flex-end;
+      gap: 9px;
+      margin-top: 25px;
+    }
+
+    .bars span {
+      flex: 1;
+      min-height: 18px;
+      border-radius: 4px 4px 1px 1px;
+      background: var(--accent);
+      opacity: calc(0.4 + var(--i) * 0.07);
+      animation: grow 800ms calc(var(--i) * 55ms) ease-out both;
+    }
+
+    .features {
+      display: grid;
+      padding: 0 0 116px;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .feature {
+      min-height: 225px;
+      padding: 30px;
+      border-top: 1px solid var(--ink);
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    .feature-number {
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+    }
+
+    h2 {
+      margin: 35px 0 12px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: 29px;
+      font-weight: 500;
+      line-height: 1.1;
+    }
+
+    .feature p { margin: 0; color: var(--muted); }
+    .process {
+      display: grid;
+      margin-bottom: 108px;
+      padding: 56px;
+      border-radius: 18px;
+      color: #f7f4eb;
+      background: var(--leaf);
+      grid-template-columns: 0.82fr 1.18fr;
+      gap: 70px;
+    }
+
+    .process h2 {
+      margin: 0;
+      font-size: clamp(38px, 5vw, 60px);
+    }
+
+    .steps { display: grid; gap: 24px; }
+    .step {
+      display: grid;
+      grid-template-columns: 32px 1fr;
+      gap: 14px;
+    }
+
+    .step strong {
+      display: grid;
+      width: 28px;
+      height: 28px;
+      place-items: center;
+      border: 1px solid rgba(255, 255, 255, 0.4);
+      border-radius: 50%;
+      font-size: 12px;
+    }
+
+    .step p {
+      margin: 2px 0 0;
+      color: rgba(247, 244, 235, 0.72);
+    }
+
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 30px 0 44px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .footer-links { display: flex; gap: 22px; }
+    @keyframes arrive {
+      from { opacity: 0; transform: translateY(25px) rotate(1.7deg); }
+    }
+    @keyframes grow { from { height: 0; } }
+
+    @media (max-width: 820px) {
+      .hero, .process { grid-template-columns: 1fr; }
+      .hero { gap: 55px; padding: 45px 0 84px; }
+      .features { grid-template-columns: 1fr; }
+      .process { padding: 38px 28px; gap: 40px; }
+    }
+
+    @media (max-width: 560px) {
+      .shell { width: min(100% - 24px, 1160px); }
+      .nav-link { display: none; }
+      h1 { font-size: 51px; }
+      .sheet { padding: 16px; }
+      footer {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 14px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        scroll-behavior: auto !important;
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="shell nav">
+    <a class="brand" href="/">
+      <span class="crown" aria-hidden="true">♛</span>
+      CrownSeller
+    </a>
+    <a class="nav-link" href="#how">Как это работает</a>
+  </header>
+
+  <main>
+    <section class="shell hero">
+      <div>
+        <div class="eyebrow">Аналитика для продавцов Wildberries</div>
+        <h1>Цифры, которые ведут к <em>решениям</em></h1>
+        <p class="lead">
+          CrownSeller собирает данные кабинета Wildberries в персональную
+          Google Таблицу: заказы, продажи, остатки, реклама, РНП и планирование.
+        </p>
+        <div class="actions">
+          <a class="button button-primary" href="https://t.me/PrimeSeller_wb_bot">Открыть в Telegram</a>
+          <a class="button button-secondary" href="https://t.me/primeselleer">Задать вопрос</a>
+        </div>
+      </div>
+
+      <div class="sheet" aria-label="Пример аналитической панели">
+        <div class="sheet-head">
+          <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="live">Данные обновляются</div>
+        </div>
+        <div class="metric-main">
+          <div class="metric-label">Аналитика магазина</div>
+          <div class="metric-value">в одной таблице</div>
+          <div>Без ручной сборки десятков отчётов</div>
+        </div>
+        <div class="bars" aria-hidden="true">
+          <span style="height: 38%; --i: 1"></span>
+          <span style="height: 54%; --i: 2"></span>
+          <span style="height: 47%; --i: 3"></span>
+          <span style="height: 73%; --i: 4"></span>
+          <span style="height: 65%; --i: 5"></span>
+          <span style="height: 88%; --i: 6"></span>
+          <span style="height: 100%; --i: 7"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="shell features">
+      <article class="feature">
+        <span class="feature-number">01 / КАБИНЕТ</span>
+        <h2>Ежедневные показатели</h2>
+        <p>Заказы, выкупы, остатки и движение товаров собраны в понятной структуре.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-number">02 / SKU</span>
+        <h2>Детализация до товара</h2>
+        <p>Сравнивайте SKU и товарные группы, находите точки роста и просадки.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-number">03 / ПЛАН</span>
+        <h2>Планирование продаж</h2>
+        <p>Фиксируйте планы, расходы и себестоимость рядом с фактическими данными.</p>
+      </article>
+    </section>
+
+    <section class="shell process" id="how">
+      <h2>От ключа до готовой аналитики</h2>
+      <div class="steps">
+        <div class="step">
+          <strong>1</strong>
+          <p>Откройте Telegram-бота и передайте ключ Wildberries только для чтения статистики.</p>
+        </div>
+        <div class="step">
+          <strong>2</strong>
+          <p>Сервис создаст персональную Google Таблицу и начнёт загрузку данных.</p>
+        </div>
+        <div class="step">
+          <strong>3</strong>
+          <p>Таблица будет обновляться автоматически, а ручные показатели сохранятся между обновлениями.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <span>© 2026 CrownSeller</span>
+    <div class="footer-links">
+      <a href="https://t.me/primeselleer">Поддержка</a>
+    </div>
+  </footer>
+</body>
+</html>

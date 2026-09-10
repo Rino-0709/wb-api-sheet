@@ -1,0 +1,38 @@
+# Repository Working Rules
+
+## Authoritative workspace
+
+- `C:\WbStatisticRnp` is the only authoritative local copy of this project.
+- Do not copy code from similarly named legacy folders unless the user explicitly
+  requests a reviewed migration.
+- Preserve existing user changes and inspect `git status` before editing.
+
+## Infrastructure status
+
+- There is currently no active production server for this project.
+- IP addresses and credentials found in historical files are obsolete and must
+  not be used for SSH, deployment, database access, or service configuration.
+- Before any remote action, obtain the new target from the user and verify its
+  identity with a read-only check.
+
+## Secrets
+
+- Never commit `.env`, OAuth tokens, service-account files, database dumps, or
+  deployment credentials.
+- Build new server configuration from `.env.example`; do not upload an old local
+  `.env` as production configuration.
+- Rotate credentials before the next production launch when practical.
+
+## Google Sheets
+
+- Template IDs and Drive locations from historical notes must be revalidated
+  before creating new client spreadsheets.
+- Keep Apps Script source in `sheetsStatistic/google_apps_script` and backend
+  template assets in `sheetsStatistic/templates` under version control.
+
+## Verification
+
+- Track database migrations in `sheetsStatistic/alembic/versions`.
+- Run the backend test suite and compile checks before deployment.
+- Deployment archives must exclude local environments, caches, logs, secrets,
+  temporary snapshots, and AI-agent settings.

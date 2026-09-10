@@ -1,0 +1,1313 @@
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+from loguru import logger
+from sqlalchemy import select
+
+from config import settings
+from database.models import (
+    ClientAccount,
+    ClientSyncJob,
+    ClientSpreadsheet,
+    ClientStatus,
+    ClientSyncProgress,
+    SecretType,
+    SyncJobStatus,
+    SyncJobType,
+    UserSheet,
+)
+from database.session import get_session
+from services.runtime_state import ClientRuntimeService
+from services.sheets.master_builder import MasterSheetBuilder
+from services.storage.ad_campaigns_sync import sync_ad_campaigns_period_to_db
+from services.storage.feedbacks_sync import (
+    sync_feedbacks_chunk_to_db,
+    sync_feedbacks_status_to_db,
+)
+from services.storage.finance_detailed_sync import sync_finance_detailed_period_to_db
+from services.storage.funnel_db import FunnelDbService
+from services.storage.funnel_sync import sync_funnel_period_to_db
+from services.storage.order_events_sync import (
+    sync_order_events_day_to_db,
+)
+from services.storage.paid_storage_db import PaidStorageDbService
+from services.storage.paid_storage_sync import resolve_telegram_id_by_spreadsheet
+from services.storage.sale_events_sync import sync_sale_events_period_to_db
+from services.storage.warehouses_sync import save_warehouse_snapshot_rows
+from services.telegram_notifier import send_telegram_message
+from services.wildberries.client import WBRetryLaterError
+from services.wildberries.rate_limits import FinanceRateLimitBlocked
+from services.wildberries.paid_storage import PaidStorageService
+from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
+from services.wildberries.warehouse_remains import WarehouseRemainsService
+from utils.date_utils import msk_yesterday
+from utils.encryption import decrypt_key
+
+
+_UTC = timezone.utc
+
+STREAM_ORDERS_RAW = "backfill_orders_raw"
+STREAM_SALES_RAW = "backfill_sales_raw"
+STREAM_FUNNEL = "backfill_funnel"
+STREAM_ADS = "backfill_ads"
+STREAM_WAREHOUSE = "backfill_warehouse"
+STREAM_FINANCE_DETAILED = "backfill_finance_detailed"
+STREAM_PAID_STORAGE = "backfill_paid_storage"
+STREAM_FEEDBACKS = "backfill_feedbacks"
+STREAM_REBUILD_STATE = "backfill_rebuild_state"
+_RUNNING_SYNC_JOB_MAX_AGE_HOURS = 12
+_CLIENT_TICK_LOCKS: dict[int, asyncio.Lock] = {}
+_ORDERS_BACKFILL_DIRECTION = "newest_first"
+_FUNNEL_BACKFILL_DIRECTION = "newest_first"
+
+@dataclass(frozen=True)
+class _StreamSpec:
+    key: str
+    interval_seconds: int
+    processor: Callable[[int, str, str, date, date], Awaitable[bool]]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(_UTC)
+
+
+def _target_period() -> tuple[date, date]:
+    date_to = msk_yesterday()
+    date_from = date_to - timedelta(days=29)
+    return date_from, date_to
+
+
+def _checkpoint_status(checkpoint_json: dict[str, Any] | None) -> str:
+    return str((checkpoint_json or {}).get("status") or "")
+
+
+def _nightly_stop_before_next_seconds() -> int:
+    minutes = int(getattr(settings, "nightly_background_stop_before_next_minutes", 240) or 240)
+    return max(0, minutes * 60)
+
+
+def _seconds_until_next_nightly(update_offset_minutes: int) -> float:
+    tz = ZoneInfo(str(settings.scheduler_timezone or "Europe/Moscow"))
+    now = datetime.now(tz)
+    base_hour = int(settings.scheduler_base_hour or 0) % 24
+    total_minutes = (base_hour * 60 + int(update_offset_minutes or 0)) % (24 * 60)
+    candidate = now.replace(
+        hour=total_minutes // 60,
+        minute=total_minutes % 60,
+        second=0,
+        microsecond=0,
+    )
+    if candidate <= now:
+        candidate += timedelta(days=1)
+    return (candidate - now).total_seconds()
+
+
+def _latest_completed_week_range(date_from: date, date_to: date) -> tuple[date, date]:
+    week_end = date_to
+    week_start = max(date_from, week_end - timedelta(days=6))
+    return week_start, week_end
+
+
+def _default_checkpoint(interval_seconds: int) -> dict[str, Any]:
+    return {
+        "status": SyncJobStatus.QUEUED.value,
+        "next_allowed_at": 0.0,
+        "last_error": "",
+        "last_rows_written": 0,
+        "interval_seconds": interval_seconds,
+    }
+
+
+def _is_due(checkpoint_json: dict[str, Any] | None) -> bool:
+    if not checkpoint_json:
+        return True
+    next_allowed_at = float(checkpoint_json.get("next_allowed_at") or 0.0)
+    return time.time() >= next_allowed_at
+
+
+def _required_streams() -> tuple[str, ...]:
+    if settings.reduced_service_mode:
+        return (
+            STREAM_ORDERS_RAW,
+            STREAM_FUNNEL,
+            STREAM_ADS,
+            STREAM_WAREHOUSE,
+            STREAM_FINANCE_DETAILED,
+            STREAM_FEEDBACKS,
+        )
+    return (
+        STREAM_ORDERS_RAW,
+        STREAM_SALES_RAW,
+        STREAM_FUNNEL,
+        STREAM_ADS,
+        STREAM_WAREHOUSE,
+        STREAM_FINANCE_DETAILED,
+        STREAM_PAID_STORAGE,
+        STREAM_FEEDBACKS,
+    )
+
+
+async def run_backfill_tick() -> None:
+    clients = await _load_backfilling_clients()
+    if not clients:
+        return
+
+    logger.info(f"backfill_tick: processing {len(clients)} backfilling client(s)")
+    await asyncio.gather(*(run_client_backfill_tick(telegram_id) for telegram_id in clients))
+
+
+async def run_client_backfill_tick(telegram_id: int) -> None:
+    from services.client_tasks import track_client_task
+
+    async with track_client_task(telegram_id):
+        await _run_tracked_client_backfill_tick(telegram_id)
+
+
+async def _run_tracked_client_backfill_tick(telegram_id: int) -> None:
+    lock = _CLIENT_TICK_LOCKS.setdefault(telegram_id, asyncio.Lock())
+    if lock.locked():
+        logger.info(
+            f"backfill_tick: skipping duplicate concurrent tick for telegram_id={telegram_id}"
+        )
+        return
+
+    async with lock:
+        await _run_client_backfill_tick_locked(telegram_id)
+
+
+async def _run_client_backfill_tick_locked(telegram_id: int) -> None:
+    state = await _load_client_state(telegram_id)
+    if state is None:
+        return
+
+    client_id, spreadsheet_id, wb_api_key = state
+    is_backfilling = await _client_is_backfilling(client_id)
+    if not is_backfilling and await _is_in_nightly_cutoff(telegram_id):
+        return
+    if await _has_running_primary_sync_job(client_id):
+        logger.info(
+            f"backfill_tick: skipping telegram_id={telegram_id} because a primary sync job is running"
+        )
+        return
+    date_from, date_to = _target_period()
+    specs = _stream_specs()
+
+    due_specs: list[_StreamSpec] = []
+    for spec in specs:
+        progress = await _get_progress(client_id, spec.key)
+        if progress is None:
+            checkpoint = _default_checkpoint(spec.interval_seconds)
+            if spec.key == STREAM_ORDERS_RAW:
+                checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
+            elif spec.key == STREAM_FUNNEL:
+                checkpoint["direction"] = _FUNNEL_BACKFILL_DIRECTION
+            await _set_progress(
+                client_id=client_id,
+                stream_key=spec.key,
+                cursor_date=(
+                    date_to
+                    if spec.key in {STREAM_ORDERS_RAW, STREAM_FUNNEL}
+                    else date_from
+                    if spec.key in {
+                        STREAM_SALES_RAW,
+                        STREAM_FUNNEL,
+                        STREAM_FINANCE_DETAILED,
+                        STREAM_PAID_STORAGE,
+                    }
+                    else None
+                ),
+                cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
+                checkpoint_json=checkpoint,
+            )
+            due_specs.append(spec)
+            continue
+        if _progress_done(progress):
+            continue
+        if _is_due(progress.checkpoint_json):
+            due_specs.append(spec)
+
+    if not due_specs:
+        return
+
+    logger.info(
+        f"backfill_tick: telegram_id={telegram_id} due streams="
+        + ", ".join(spec.key for spec in due_specs)
+    )
+
+    results: list[bool] = []
+    for spec in due_specs:
+        try:
+            result = await spec.processor(
+                client_id,
+                spec.key,
+                spreadsheet_id,
+                wb_api_key,
+                date_from,
+                date_to,
+            )
+        except PermissionError as exc:
+            await _mark_key_update_required(client_id, telegram_id, str(exc))
+            logger.warning(
+                f"backfill_tick: auth failure for telegram_id={telegram_id}: {exc}"
+            )
+            return
+        results.append(result)
+    if is_backfilling and any(results):
+        await _maybe_rebuild_after_backfill(
+            client_id=client_id,
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+        )
+
+    if is_backfilling:
+        await _finish_client_if_complete(client_id, spreadsheet_id, wb_api_key)
+
+
+async def _load_backfilling_clients() -> list[int]:
+    async with get_session() as session:
+        result = await session.execute(
+            select(
+                ClientAccount.legacy_telegram_id,
+                ClientAccount.status,
+                ClientSyncProgress.checkpoint_json,
+            )
+            .join(ClientSpreadsheet, ClientSpreadsheet.client_id == ClientAccount.id)
+            .outerjoin(ClientSyncProgress, ClientSyncProgress.client_id == ClientAccount.id)
+            .where(
+                ClientAccount.is_active == True,
+                ClientAccount.status.in_((ClientStatus.BACKFILLING, ClientStatus.ACTIVE)),
+                ClientAccount.legacy_telegram_id.is_not(None),
+                ClientSpreadsheet.spreadsheet_id.is_not(None),
+                (
+                    (ClientAccount.status == ClientStatus.BACKFILLING)
+                    | (ClientSyncProgress.stream_key.in_(_required_streams()))
+                ),
+            )
+        )
+        clients: set[int] = set()
+        for telegram_id, status, checkpoint_json in result.all():
+            if telegram_id is None:
+                continue
+            if status == ClientStatus.BACKFILLING:
+                clients.add(int(telegram_id))
+                continue
+            if _checkpoint_status(checkpoint_json) not in {"", "done"}:
+                clients.add(int(telegram_id))
+        return sorted(clients)
+
+
+async def _client_is_backfilling(client_id: int) -> bool:
+    async with get_session() as session:
+        status = (
+            await session.execute(
+                select(ClientAccount.status).where(ClientAccount.id == client_id)
+            )
+        ).scalar_one_or_none()
+    return status == ClientStatus.BACKFILLING
+
+
+async def _is_in_nightly_cutoff(telegram_id: int) -> bool:
+    stop_seconds = _nightly_stop_before_next_seconds()
+    if stop_seconds <= 0:
+        return False
+    async with get_session() as session:
+        offset = (
+            await session.execute(
+                select(UserSheet.update_offset_minutes).where(UserSheet.telegram_id == telegram_id)
+            )
+        ).scalar_one_or_none()
+    seconds_left = _seconds_until_next_nightly(int(offset or 0))
+    if seconds_left > stop_seconds:
+        return False
+    logger.info(
+        f"backfill_tick: pausing telegram_id={telegram_id}; "
+        f"next nightly update is in {seconds_left / 60:.1f} min"
+    )
+    return True
+
+
+def _initial_cursor_for_stream(
+    stream_key: str,
+    date_from: date,
+    date_to: date,
+) -> date | None:
+    if stream_key in {STREAM_ORDERS_RAW, STREAM_FUNNEL}:
+        return date_to
+    if stream_key in {
+        STREAM_SALES_RAW,
+        STREAM_FINANCE_DETAILED,
+        STREAM_PAID_STORAGE,
+    }:
+        return date_from
+    return None
+
+
+async def prepare_client_background_streams(
+    *,
+    client_id: int,
+    date_from: date,
+    date_to: date,
+) -> None:
+    """Queue nightly background WB streams for the requested DB period."""
+    for spec in _stream_specs():
+        progress = await _get_progress(client_id, spec.key)
+        checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+        same_target = (
+            checkpoint.get("target_date_from") == date_from.isoformat()
+            and checkpoint.get("target_date_to") == date_to.isoformat()
+        )
+        if same_target:
+            continue
+
+        next_checkpoint = _default_checkpoint(spec.interval_seconds)
+        next_checkpoint["target_date_from"] = date_from.isoformat()
+        next_checkpoint["target_date_to"] = date_to.isoformat()
+        if spec.key == STREAM_ORDERS_RAW:
+            next_checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
+        elif spec.key == STREAM_FUNNEL:
+            next_checkpoint["direction"] = _FUNNEL_BACKFILL_DIRECTION
+        await _set_progress(
+            client_id=client_id,
+            stream_key=spec.key,
+            cursor_date=_initial_cursor_for_stream(spec.key, date_from, date_to),
+            cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
+            checkpoint_json=next_checkpoint,
+        )
+
+
+async def _load_client_state(telegram_id: int) -> tuple[int, str, str] | None:
+    async with get_session() as session:
+        client = (
+            await session.execute(
+                select(ClientAccount).where(ClientAccount.legacy_telegram_id == telegram_id)
+            )
+        ).scalar_one_or_none()
+        user_sheet = (
+            await session.execute(
+                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+            )
+        ).scalar_one_or_none()
+        if client is None or user_sheet is None or not user_sheet.spreadsheet_id or not user_sheet.wb_api_key_encrypted:
+            return None
+        return client.id, user_sheet.spreadsheet_id, decrypt_key(user_sheet.wb_api_key_encrypted)
+
+
+async def _has_running_primary_sync_job(client_id: int) -> bool:
+    threshold = _utc_now() - timedelta(hours=_RUNNING_SYNC_JOB_MAX_AGE_HOURS)
+    async with get_session() as session:
+        row = (
+            await session.execute(
+                select(ClientSyncJob.id).where(
+                    ClientSyncJob.client_id == client_id,
+                    ClientSyncJob.status == SyncJobStatus.RUNNING,
+                    # The backfill coordinator *is* the initial backfill engine.
+                    # Do not let its own long-running INITIAL_BACKFILL marker
+                    # deadlock future ticks; only external primary updates should block.
+                    ClientSyncJob.job_type == SyncJobType.NIGHTLY_UPDATE,
+                    ClientSyncJob.started_at.is_not(None),
+                    ClientSyncJob.started_at >= threshold,
+                ).limit(1)
+            )
+        ).first()
+    return row is not None
+
+
+async def _get_progress(client_id: int, stream_key: str) -> ClientSyncProgress | None:
+    async with get_session() as session:
+        return (
+            await session.execute(
+                select(ClientSyncProgress).where(
+                    ClientSyncProgress.client_id == client_id,
+                    ClientSyncProgress.stream_key == stream_key,
+                )
+            )
+        ).scalar_one_or_none()
+
+
+async def _set_progress(
+    *,
+    client_id: int,
+    stream_key: str,
+    cursor_date: date | None,
+    checkpoint_json: dict[str, Any],
+    cursor_int: int | None = None,
+    cursor_text: str | None = None,
+) -> None:
+    runtime = ClientRuntimeService()
+    async with get_session() as session:
+        await runtime.upsert_progress(
+            session,
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=cursor_date,
+            cursor_int=cursor_int,
+            cursor_text=cursor_text,
+            checkpoint_json=checkpoint_json,
+        )
+
+
+def _progress_done(progress: ClientSyncProgress) -> bool:
+    return str((progress.checkpoint_json or {}).get("status") or "") == "done"
+
+
+async def _mark_done(client_id: int, stream_key: str, *, last_rows_written: int = 0) -> None:
+    progress = await _get_progress(client_id, stream_key)
+    checkpoint = dict(progress.checkpoint_json or {})
+    checkpoint["status"] = "done"
+    checkpoint["last_error"] = ""
+    checkpoint["last_rows_written"] = last_rows_written
+    checkpoint["next_allowed_at"] = 0.0
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=progress.cursor_date if progress else None,
+        cursor_int=progress.cursor_int if progress else None,
+        cursor_text=progress.cursor_text if progress else None,
+        checkpoint_json=checkpoint,
+    )
+
+
+async def _mark_retry(
+    client_id: int,
+    stream_key: str,
+    *,
+    cursor_date: date | None,
+    retry_after_seconds: float,
+    interval_seconds: int,
+    error_text: str,
+    cursor_text: str | None = None,
+    checkpoint_extra: dict[str, Any] | None = None,
+) -> None:
+    checkpoint = _default_checkpoint(interval_seconds)
+    checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
+    checkpoint["last_error"] = error_text[:1000]
+    checkpoint["next_allowed_at"] = time.time() + max(retry_after_seconds, interval_seconds)
+    if checkpoint_extra:
+        checkpoint.update(checkpoint_extra)
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=cursor_date,
+        cursor_text=cursor_text,
+        checkpoint_json=checkpoint,
+    )
+
+
+async def _mark_success(
+    client_id: int,
+    stream_key: str,
+    *,
+    cursor_date: date | None,
+    interval_seconds: int,
+    rows_written: int,
+    done: bool,
+    cursor_text: str | None = None,
+    stopped_reason: str | None = None,
+    checkpoint_extra: dict[str, Any] | None = None,
+) -> None:
+    checkpoint = _default_checkpoint(interval_seconds)
+    checkpoint["status"] = "done" if done else SyncJobStatus.QUEUED.value
+    checkpoint["last_rows_written"] = rows_written
+    checkpoint["last_error"] = str(stopped_reason or "")[:1000]
+    checkpoint["next_allowed_at"] = 0.0 if done else time.time() + interval_seconds
+    if checkpoint_extra:
+        checkpoint.update(checkpoint_extra)
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=cursor_date,
+        cursor_text=cursor_text,
+        checkpoint_json=checkpoint,
+    )
+
+
+def _stream_specs() -> tuple[_StreamSpec, ...]:
+    if settings.reduced_service_mode:
+        return (
+            # Reduced mode keeps raw orders only as a one-shot metadata cache
+            # for barcode/size enrichment during onboarding.
+            _StreamSpec(STREAM_ORDERS_RAW, 3 * 60 * 60, _process_orders_raw),
+            _StreamSpec(STREAM_FUNNEL, 30 * 60, _process_funnel),
+            _StreamSpec(STREAM_ADS, 60 * 60, _process_ads),
+            _StreamSpec(STREAM_WAREHOUSE, 15 * 60, _process_warehouse),
+            _StreamSpec(STREAM_FINANCE_DETAILED, 12 * 60 * 60, _process_finance_detailed),
+            _StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),
+        )
+    return (
+        _StreamSpec(STREAM_ORDERS_RAW, 3 * 60 * 60, _process_orders_raw),
+        _StreamSpec(STREAM_SALES_RAW, 2 * 60 * 60, _process_sales_raw),
+        _StreamSpec(STREAM_FUNNEL, 30 * 60, _process_funnel),
+        _StreamSpec(STREAM_ADS, 60 * 60, _process_ads),
+        _StreamSpec(STREAM_WAREHOUSE, 15 * 60, _process_warehouse),
+        _StreamSpec(STREAM_FINANCE_DETAILED, 12 * 60 * 60, _process_finance_detailed),
+        _StreamSpec(STREAM_PAID_STORAGE, 60 * 60, _process_paid_storage),
+        _StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),
+    )
+
+
+async def _process_orders_raw(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    checkpoint = dict(
+        progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
+    ) if progress else _default_checkpoint(spec.interval_seconds)
+
+    # Migrate unfinished checkpoints created by the old oldest-first flow.
+    if checkpoint.get("direction") != _ORDERS_BACKFILL_DIRECTION:
+        current_day = date_to
+        checkpoint = _default_checkpoint(spec.interval_seconds)
+        checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=current_day,
+            cursor_text=None,
+            checkpoint_json=checkpoint,
+        )
+        progress = await _get_progress(client_id, stream_key)
+    else:
+        current_day = progress.cursor_date if progress and progress.cursor_date else date_to
+
+    if current_day < date_from:
+        await _mark_done(client_id, stream_key)
+        return False
+    try:
+        rows = await sync_order_events_day_to_db(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            day=current_day,
+            max_retry_wait_seconds=0,
+        )
+    except WBRetryLaterError as exc:
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=current_day,
+            retry_after_seconds=exc.retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+            checkpoint_extra={"direction": _ORDERS_BACKFILL_DIRECTION},
+        )
+        return False
+
+    next_day = current_day - timedelta(days=1)
+    await _mark_success(
+        client_id,
+        stream_key,
+        cursor_date=next_day,
+        interval_seconds=spec.interval_seconds,
+        rows_written=rows,
+        done=next_day < date_from,
+        checkpoint_extra={"direction": _ORDERS_BACKFILL_DIRECTION},
+    )
+    return rows > 0
+
+
+async def _process_sales_raw(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    current_day = progress.cursor_date if progress and progress.cursor_date else date_from
+    if current_day > date_to:
+        await _mark_done(client_id, stream_key)
+        return False
+    try:
+        rows = await sync_sale_events_period_to_db(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            date_from=current_day,
+            date_to=current_day,
+            max_retry_wait_seconds=0,
+        )
+    except WBRetryLaterError as exc:
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=current_day,
+            retry_after_seconds=exc.retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+        )
+        return False
+
+    next_day = current_day + timedelta(days=1)
+    await _mark_success(
+        client_id,
+        stream_key,
+        cursor_date=next_day,
+        interval_seconds=spec.interval_seconds,
+        rows_written=rows,
+        done=next_day > date_to,
+    )
+    return rows > 0
+
+
+async def _process_funnel(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    checkpoint = dict(
+        progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
+    ) if progress else _default_checkpoint(spec.interval_seconds)
+
+    if checkpoint.get("direction") != _FUNNEL_BACKFILL_DIRECTION:
+        current_day = date_to
+        checkpoint = _default_checkpoint(spec.interval_seconds)
+        checkpoint["direction"] = _FUNNEL_BACKFILL_DIRECTION
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=current_day,
+            checkpoint_json=checkpoint,
+        )
+    else:
+        current_day = progress.cursor_date if progress and progress.cursor_date else date_to
+
+    if current_day < date_from:
+        await _mark_done(client_id, stream_key)
+        return False
+
+    period_start = max(date_from, current_day - timedelta(days=1))
+    period_end = current_day
+
+    try:
+        sync_result = await sync_funnel_period_to_db(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            date_from=period_start,
+            date_to=period_end,
+            max_retry_wait_seconds=0,
+            allow_partial_on_rate_limit=True,
+            fetch_spp=False,
+            return_result=True,
+        )
+    except WBRetryLaterError as exc:
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=current_day,
+            retry_after_seconds=exc.retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+            checkpoint_extra={"direction": _FUNNEL_BACKFILL_DIRECTION},
+        )
+        return False
+
+    rows = int(sync_result.rows_written)
+    next_day = (
+        period_start - timedelta(days=1)
+        if sync_result.completed
+        else current_day - timedelta(days=1)
+    )
+    await _mark_success(
+        client_id,
+        stream_key,
+        cursor_date=next_day,
+        interval_seconds=spec.interval_seconds,
+        rows_written=rows,
+        done=bool(sync_result.completed and next_day < date_from),
+        checkpoint_extra={"direction": _FUNNEL_BACKFILL_DIRECTION},
+    )
+    return rows > 0
+
+
+async def _process_ads(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    try:
+        await sync_ad_campaigns_period_to_db(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            date_from=date_from,
+            date_to=date_to,
+            max_retry_wait_seconds=0,
+        )
+    except WBRetryLaterError as exc:
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=None,
+            retry_after_seconds=exc.retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+        )
+        return False
+
+    await _mark_done(client_id, stream_key)
+    return True
+
+
+async def _process_warehouse(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    checkpoint = (
+        dict(progress.checkpoint_json or _default_checkpoint(spec.interval_seconds))
+        if progress
+        else _default_checkpoint(spec.interval_seconds)
+    )
+    phase = str(checkpoint.get("phase") or "create")
+    task_id = str(checkpoint.get("task_id") or "").strip()
+    service = WarehouseRemainsService(wb_api_key, max_retry_wait_seconds=0)
+
+    try:
+        if phase == "create" or not task_id:
+            task_id = await service.create_task(
+                locale="ru",
+                group_by_nm=True,
+                group_by_brand=True,
+                group_by_subject=True,
+                group_by_sa=True,
+                group_by_barcode=True,
+                group_by_size=True,
+            )
+            next_checkpoint = _default_checkpoint(spec.interval_seconds)
+            next_checkpoint["phase"] = "status"
+            next_checkpoint["task_id"] = task_id
+            next_checkpoint["next_allowed_at"] = time.time() + spec.interval_seconds
+            await _set_progress(
+                client_id=client_id,
+                stream_key=stream_key,
+                cursor_date=None,
+                checkpoint_json=next_checkpoint,
+            )
+            return False
+
+        if phase == "status":
+            status = await service.get_task_status(task_id)
+            if status in {"purged", "canceled"}:
+                raise RuntimeError(
+                    f"warehouse_remains: task {task_id} ended with status={status}"
+                )
+            next_checkpoint = _default_checkpoint(spec.interval_seconds)
+            next_checkpoint["phase"] = "download" if status == "done" else "status"
+            next_checkpoint["task_id"] = task_id
+            next_checkpoint["next_allowed_at"] = time.time() + spec.interval_seconds
+            await _set_progress(
+                client_id=client_id,
+                stream_key=stream_key,
+                cursor_date=None,
+                checkpoint_json=next_checkpoint,
+            )
+            return False
+
+        rows = await service.download_task(task_id)
+        saved = await save_warehouse_snapshot_rows(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            report_date=date_to,
+            rows=rows,
+        )
+    except WBRetryLaterError as exc:
+        retry_checkpoint = _default_checkpoint(spec.interval_seconds)
+        retry_checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
+        retry_checkpoint["phase"] = phase
+        retry_checkpoint["task_id"] = task_id
+        retry_checkpoint["last_error"] = str(exc)[:1000]
+        retry_checkpoint["next_allowed_at"] = time.time() + max(
+            exc.retry_after_seconds,
+            spec.interval_seconds,
+        )
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=None,
+            checkpoint_json=retry_checkpoint,
+        )
+        return False
+
+    done_checkpoint = _default_checkpoint(spec.interval_seconds)
+    done_checkpoint["status"] = "done"
+    done_checkpoint["phase"] = "done"
+    done_checkpoint["task_id"] = task_id
+    done_checkpoint["last_rows_written"] = saved
+    done_checkpoint["next_allowed_at"] = 0.0
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=None,
+        checkpoint_json=done_checkpoint,
+    )
+    return saved > 0
+
+
+async def _process_finance_detailed(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    current_day = progress.cursor_date if progress and progress.cursor_date else date_from
+    start_rrd_id = int(progress.cursor_text or progress.cursor_int or 0) if progress else 0
+    if current_day > date_to:
+        await _mark_done(client_id, stream_key)
+        return False
+
+    checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+    if start_rrd_id > 0:
+        try:
+            week_start = date.fromisoformat(str(checkpoint["finance_date_from"]))
+            week_end = date.fromisoformat(str(checkpoint["finance_date_to"]))
+        except (KeyError, TypeError, ValueError):
+            week_start, week_end = _latest_completed_week_range(date_from, date_to)
+    else:
+        week_start, week_end = _latest_completed_week_range(date_from, date_to)
+    finance_checkpoint = {
+        "finance_date_from": week_start.isoformat(),
+        "finance_date_to": week_end.isoformat(),
+    }
+    try:
+        sync_result = await sync_finance_detailed_period_to_db(
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            date_from=week_start,
+            date_to=week_end,
+            period="weekly",
+            max_retry_wait_seconds=0,
+            start_rrd_id=start_rrd_id,
+            replace_existing=start_rrd_id <= 0,
+            return_result=True,
+        )
+    except FinanceRateLimitBlocked as exc:
+        retry_after_seconds = max((exc.wait_until - _utc_now()).total_seconds(), spec.interval_seconds)
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=week_start,
+            retry_after_seconds=retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+            cursor_text=str(start_rrd_id) if start_rrd_id > 0 else None,
+            checkpoint_extra=finance_checkpoint,
+        )
+        return False
+    except WBRetryLaterError as exc:
+        await _mark_retry(
+            client_id,
+            stream_key,
+            cursor_date=week_start,
+            retry_after_seconds=exc.retry_after_seconds,
+            interval_seconds=spec.interval_seconds,
+            error_text=str(exc),
+            cursor_text=str(start_rrd_id) if start_rrd_id > 0 else None,
+            checkpoint_extra=finance_checkpoint,
+        )
+        return False
+
+    rows = sync_result.rows_written
+    if not sync_result.completed:
+        await _mark_success(
+            client_id,
+            stream_key,
+            cursor_date=week_start,
+            cursor_text=str(sync_result.last_rrd_id),
+            interval_seconds=spec.interval_seconds,
+            rows_written=rows,
+            done=False,
+            stopped_reason=sync_result.stopped_reason,
+            checkpoint_extra=finance_checkpoint,
+        )
+        return rows > 0
+
+    next_day = date_to + timedelta(days=1)
+    await _mark_success(
+        client_id,
+        stream_key,
+        cursor_date=next_day,
+        interval_seconds=spec.interval_seconds,
+        rows_written=rows,
+        done=True,
+        cursor_text=None,
+    )
+    return rows > 0
+
+
+async def _process_feedbacks(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    del date_from, date_to
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    offset = progress.cursor_int if progress and progress.cursor_int is not None else 0
+    articles = await FunnelDbService().get_unique_articles(spreadsheet_id)
+    total_nm_ids = len([article for article in articles if article.get("nmId")])
+    if total_nm_ids <= 0:
+        checkpoint = _default_checkpoint(spec.interval_seconds)
+        checkpoint["status"] = SyncJobStatus.QUEUED.value
+        checkpoint["next_allowed_at"] = time.time() + spec.interval_seconds
+        checkpoint["last_error"] = ""
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=None,
+            cursor_int=0,
+            checkpoint_json=checkpoint,
+        )
+        return False
+
+    is_basic = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
+    checkpoint = dict(
+        progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
+    ) if progress else _default_checkpoint(spec.interval_seconds)
+    is_answered = bool(checkpoint.get("is_answered", False))
+    try:
+        if is_basic:
+            result = await sync_feedbacks_status_to_db(
+                spreadsheet_id=spreadsheet_id,
+                wb_api_key=wb_api_key,
+                offset=offset,
+                is_answered=is_answered,
+                latest_per_nm=10,
+                max_retry_wait_seconds=0,
+            )
+        else:
+            result = await sync_feedbacks_chunk_to_db(
+                spreadsheet_id=spreadsheet_id,
+                wb_api_key=wb_api_key,
+                offset=offset,
+                limit=10,
+                latest_per_nm=10,
+                max_retry_wait_seconds=0,
+            )
+    except WBRetryLaterError as exc:
+        checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
+        checkpoint["last_error"] = str(exc)[:1000]
+        checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, spec.interval_seconds)
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=None,
+            cursor_int=offset,
+            checkpoint_json=checkpoint,
+        )
+        return False
+
+    processed_nm_ids = int(result.get("processed_nm_ids") or 0)
+    rows_written = int(result.get("rows") or 0)
+    if is_basic and not is_answered:
+        next_offset = offset
+        next_is_answered = True
+    else:
+        next_offset = offset + processed_nm_ids
+        next_is_answered = False
+    done = next_offset >= int(result.get("total_nm_ids") or total_nm_ids)
+    checkpoint = _default_checkpoint(spec.interval_seconds)
+    checkpoint["status"] = "done" if done else SyncJobStatus.QUEUED.value
+    checkpoint["last_rows_written"] = rows_written
+    checkpoint["is_answered"] = next_is_answered
+    safe_interval = 12 * 60 + 5 if is_basic else spec.interval_seconds
+    checkpoint["next_allowed_at"] = 0.0 if done else time.time() + safe_interval
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=None,
+        cursor_int=0 if done else next_offset,
+        checkpoint_json=checkpoint,
+    )
+    return rows_written > 0
+
+
+async def _process_paid_storage(
+    client_id: int,
+    stream_key: str,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    date_from: date,
+    date_to: date,
+) -> bool:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    progress = await _get_progress(client_id, stream_key)
+    current_day = progress.cursor_date if progress and progress.cursor_date else date_from
+    if current_day > date_to:
+        await _mark_done(client_id, stream_key)
+        return False
+
+    checkpoint = dict(progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)) if progress else _default_checkpoint(spec.interval_seconds)
+    phase = str(checkpoint.get("phase") or "create")
+    chunk_end_text = str(checkpoint.get("chunk_end") or "").strip()
+    chunk_end = date.fromisoformat(chunk_end_text) if chunk_end_text else min(current_day + timedelta(days=7), date_to)
+    task_id = str(checkpoint.get("task_id") or "").strip()
+    service = PaidStorageService(wb_api_key, max_retry_wait_seconds=0)
+
+    try:
+        if phase == "create":
+            chunk_end = min(current_day + timedelta(days=7), date_to)
+            task_id = await service.create_task(date_from=current_day, date_to=chunk_end)
+            next_checkpoint = _default_checkpoint(spec.interval_seconds)
+            next_checkpoint["phase"] = "status"
+            next_checkpoint["task_id"] = task_id
+            next_checkpoint["chunk_end"] = chunk_end.isoformat()
+            next_checkpoint["next_allowed_at"] = time.time() + 30 * 60
+            await _set_progress(
+                client_id=client_id,
+                stream_key=stream_key,
+                cursor_date=current_day,
+                checkpoint_json=next_checkpoint,
+            )
+            return False
+
+        if phase == "status":
+            status = await service.get_task_status(task_id)
+            next_checkpoint = _default_checkpoint(spec.interval_seconds)
+            next_checkpoint["task_id"] = task_id
+            next_checkpoint["chunk_end"] = chunk_end.isoformat()
+            if status == "done":
+                next_checkpoint["phase"] = "download"
+            else:
+                next_checkpoint["phase"] = "status"
+            next_checkpoint["next_allowed_at"] = time.time() + 30 * 60
+            await _set_progress(
+                client_id=client_id,
+                stream_key=stream_key,
+                cursor_date=current_day,
+                checkpoint_json=next_checkpoint,
+            )
+            return False
+
+        rows = await service.download_task(task_id)
+        telegram_id = await resolve_telegram_id_by_spreadsheet(spreadsheet_id)
+        saved = await PaidStorageDbService().replace_period(
+            spreadsheet_id=spreadsheet_id,
+            date_from=current_day,
+            date_to=chunk_end,
+            rows=rows,
+            telegram_id=telegram_id,
+        )
+    except WBRetryLaterError as exc:
+        retry_checkpoint = _default_checkpoint(spec.interval_seconds)
+        retry_checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
+        retry_checkpoint["phase"] = phase
+        retry_checkpoint["task_id"] = task_id
+        retry_checkpoint["chunk_end"] = chunk_end.isoformat()
+        retry_checkpoint["last_error"] = str(exc)[:1000]
+        retry_checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, 30 * 60)
+        await _set_progress(
+            client_id=client_id,
+            stream_key=stream_key,
+            cursor_date=current_day,
+            checkpoint_json=retry_checkpoint,
+        )
+        return False
+
+    next_day = chunk_end + timedelta(days=1)
+    next_checkpoint = _default_checkpoint(spec.interval_seconds)
+    next_checkpoint["status"] = "done" if next_day > date_to else SyncJobStatus.QUEUED.value
+    next_checkpoint["phase"] = "create"
+    next_checkpoint["task_id"] = ""
+    next_checkpoint["chunk_end"] = ""
+    next_checkpoint["last_rows_written"] = saved
+    next_checkpoint["next_allowed_at"] = 0.0 if next_day > date_to else time.time() + spec.interval_seconds
+    await _set_progress(
+        client_id=client_id,
+        stream_key=stream_key,
+        cursor_date=next_day,
+        checkpoint_json=next_checkpoint,
+    )
+    return saved > 0
+
+
+async def _maybe_rebuild_after_backfill(
+    *,
+    client_id: int,
+    spreadsheet_id: str,
+    wb_api_key: str,
+    force: bool = False,
+) -> bool:
+    interval_seconds = 60 * 60
+    progress = await _get_progress(client_id, STREAM_REBUILD_STATE)
+    checkpoint = dict(progress.checkpoint_json or _default_checkpoint(interval_seconds)) if progress else _default_checkpoint(interval_seconds)
+    if not force and not _is_due(checkpoint):
+        return False
+
+    builder = MasterSheetBuilder()
+    await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id)
+    await _mark_client_backfilling_visible(client_id)
+
+    next_checkpoint = _default_checkpoint(interval_seconds)
+    next_checkpoint["status"] = SyncJobStatus.QUEUED.value
+    next_checkpoint["last_error"] = ""
+    next_checkpoint["next_allowed_at"] = time.time() + interval_seconds
+    await _set_progress(
+        client_id=client_id,
+        stream_key=STREAM_REBUILD_STATE,
+        cursor_date=None,
+        checkpoint_json=next_checkpoint,
+    )
+    return True
+
+
+async def _mark_client_backfilling_visible(client_id: int) -> None:
+    async with get_session() as session:
+        client = await session.get(ClientAccount, client_id)
+        if client is not None and client.status == ClientStatus.NEW:
+            client.status = ClientStatus.BACKFILLING
+
+        client_sheet = (
+            await session.execute(
+                select(ClientSpreadsheet).where(ClientSpreadsheet.client_id == client_id)
+            )
+        ).scalar_one_or_none()
+        if client_sheet is not None and client_sheet.status == "provisioning":
+            client_sheet.status = "backfilling"
+
+        initial_job = (
+            await session.execute(
+                select(ClientSyncJob)
+                .where(
+                    ClientSyncJob.client_id == client_id,
+                    ClientSyncJob.job_type == SyncJobType.INITIAL_BACKFILL,
+                    ClientSyncJob.status == SyncJobStatus.QUEUED,
+                )
+                .order_by(ClientSyncJob.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if initial_job is not None:
+            initial_job.status = SyncJobStatus.RUNNING
+            initial_job.started_at = initial_job.started_at or _utc_now()
+            initial_job.error_message = None
+
+
+async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api_key: str) -> None:
+    async with get_session() as session:
+        progress_rows = (
+            await session.execute(
+                select(ClientSyncProgress).where(
+                    ClientSyncProgress.client_id == client_id,
+                    ClientSyncProgress.stream_key.in_(_required_streams()),
+                )
+            )
+        ).scalars().all()
+        done_keys = {
+            row.stream_key
+            for row in progress_rows
+            if str((row.checkpoint_json or {}).get("status") or "") == "done"
+        }
+        if set(_required_streams()) - done_keys:
+            return
+
+        await _maybe_rebuild_after_backfill(
+            client_id=client_id,
+            spreadsheet_id=spreadsheet_id,
+            wb_api_key=wb_api_key,
+            force=True,
+        )
+
+        client = await session.get(ClientAccount, client_id)
+        if client is not None:
+            client.status = ClientStatus.ACTIVE
+        client_sheet = (
+            await session.execute(
+                select(ClientSpreadsheet).where(ClientSpreadsheet.client_id == client_id)
+            )
+        ).scalar_one_or_none()
+        if client_sheet is not None:
+            client_sheet.status = "ready"
+
+        initial_job = (
+            await session.execute(
+                select(ClientSyncJob)
+                .where(
+                    ClientSyncJob.client_id == client_id,
+                    ClientSyncJob.job_type == SyncJobType.INITIAL_BACKFILL,
+                    ClientSyncJob.status.in_((SyncJobStatus.QUEUED, SyncJobStatus.RUNNING)),
+                )
+                .order_by(ClientSyncJob.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if initial_job is not None:
+            initial_job.status = SyncJobStatus.COMPLETED
+            initial_job.started_at = initial_job.started_at or _utc_now()
+            initial_job.finished_at = _utc_now()
+            initial_job.error_message = None
+
+        logger.success(f"backfill_tick: client_id={client_id} completed all streams for {spreadsheet_id}")
+
+
+async def _mark_key_update_required(client_id: int, telegram_id: int, error: str) -> None:
+    async with get_session() as session:
+        client = await session.get(ClientAccount, client_id)
+        if client is not None:
+            client.status = ClientStatus.FAILED
+        client_sheet = (
+            await session.execute(
+                select(ClientSpreadsheet).where(ClientSpreadsheet.client_id == client_id)
+            )
+        ).scalar_one_or_none()
+        if client_sheet is not None:
+            client_sheet.status = "key_update_required"
+
+        initial_job = (
+            await session.execute(
+                select(ClientSyncJob)
+                .where(
+                    ClientSyncJob.client_id == client_id,
+                    ClientSyncJob.job_type == SyncJobType.INITIAL_BACKFILL,
+                    ClientSyncJob.status.in_((SyncJobStatus.QUEUED, SyncJobStatus.RUNNING)),
+                )
+                .order_by(ClientSyncJob.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if initial_job is not None:
+            initial_job.status = SyncJobStatus.FAILED
+            initial_job.started_at = initial_job.started_at or _utc_now()
+            initial_job.finished_at = _utc_now()
+            initial_job.error_message = error[:4000]
+
+    await send_telegram_message(
+        chat_id=telegram_id,
+        text=(
+            "🔑 <b>Проблема с API-ключом Wildberries</b>\n\n"
+            "Во время догрузки данных ключ перестал проходить проверку.\n"
+            "Пожалуйста, отправьте боту новый API-ключ Wildberries.\n\n"
+            "Текущая таблица не удалена, но автоматическая догрузка временно остановлена."
+        ),
+    )

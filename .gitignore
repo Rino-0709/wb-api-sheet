@@ -1,0 +1,71 @@
+# Local environments and secrets
+**/.env
+**/.env.*
+!**/.env.example
+**/.venv/
+**/.venv*/
+**/venv/
+**/env/
+
+# Python and test caches
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.hypothesis/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.cache/
+
+# Runtime output
+**/logs/*
+!**/logs/.gitkeep
+**/*.log
+**/*.log.zip
+
+# IDE and AI-agent local state
+.claude/
+.kiro/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local credentials and OAuth tokens
+credentials.json
+token.json
+google_service_account.json
+*service_account*.json
+rino-*-*.json
+google_oauth_client.json
+google_token.json
+client_secret_*.json
+wb-sheets-bot-*.json
+*oauth_client*.json
+
+# Temporary diagnostics, snapshots, and local deployment bundles
+/tmp_*
+/tmp-*
+/middle_tmp.txt
+/prefix_tmp.txt
+/suffix_tmp.txt
+/req.json
+/req_fast.json
+/repair_tmp.py
+/find_endpoints.py
+/test_matrix*.py
+/test_write.py
+*.bak
+*.bak_*
+*.old
+*.orig
+*~
+/*.dump
+/*.sql
+/*.tar.gz
+/*.zip
+/*.xlsx
+
+# Local binaries and optional source artifacts
+tools/*.exe
+local_artifacts/
