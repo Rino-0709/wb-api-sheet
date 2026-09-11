@@ -1943,7 +1943,6 @@ class RnpSkuBuilder:
             put(22, m.latest_spp_pct / 100.0)
         if m.latest_price_with_spp is not None:
             put(23, m.latest_price_with_spp)
-        tax_rate_expr = _formula_percent_literal(m.tax_rate)
         # row 25 — feedback (latest in period)
         if m.avg_last_10_feedback_rating is not None:
             put(25, m.avg_last_10_feedback_rating)
@@ -2134,7 +2133,6 @@ class RnpSkuBuilder:
         week_acceptance = sum(float(m.paid_acceptance_rub or 0.0) for m in week_metrics)
         week_external_ads = sum(float(m.external_ad_spend_rub or 0.0) for m in week_metrics)
         week_internal_ads = sum(float(m.ad_spend_total or 0.0) for m in week_metrics)
-        week_tax = sum(float(m.tax_rub or 0.0) for m in week_metrics)
         week_cost_total = sum(float(m.cost_on_day or 0.0) * float(m.buyout_count or 0) for m in week_metrics)
         week_logistics_to = sum(float(m.logistics_to_customer_rub or 0.0) for m in week_metrics)
         week_logistics_return = sum(float(m.logistics_return_rub or 0.0) for m in week_metrics)
@@ -2151,7 +2149,6 @@ class RnpSkuBuilder:
             - week_logistics_return
             - week_storage
             - week_acceptance
-            - week_tax
             - week_ads_total
         )
         week_has_financial_activity = any(
@@ -2165,7 +2162,6 @@ class RnpSkuBuilder:
                 week_logistics_return,
                 week_storage,
                 week_acceptance,
-                week_tax,
                 week_ads_total,
             )
         )
@@ -2185,7 +2181,6 @@ class RnpSkuBuilder:
                         m.logistics_return_rub,
                         m.paid_storage_rub,
                         m.paid_acceptance_rub,
-                        m.tax_rub,
                         float(m.ad_spend_total or 0.0) + float(m.external_ad_spend_rub or 0.0),
                     )
                 )
@@ -2273,10 +2268,3 @@ class RnpSkuBuilder:
 
 def _round(x: float) -> float:
     return round(float(x or 0.0), 2)
-
-
-def _formula_percent_literal(value: float | None) -> str:
-    """Return a locale-safe percentage literal like ``7/100`` for Sheets."""
-    rate = max(float(value or 0.0), 0.0)
-    numerator = int(round(rate * 10000))
-    return f"{numerator}/10000"

@@ -6,6 +6,9 @@
 - Do not copy code from similarly named legacy folders unless the user explicitly
   requests a reviewed migration.
 - Preserve existing user changes and inspect `git status` before editing.
+- After each completed change, run relevant checks, commit, and push to GitHub.
+  The user has authorized this workflow; do not request confirmation each time.
+- The shortened version does not account for tax in RNP profit calculations.
 
 ## Infrastructure status
 

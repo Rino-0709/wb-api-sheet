@@ -101,22 +101,6 @@ class DriveService:
         }
 
         requests: list[dict[str, Any]] = []
-        legacy_pnl_id = sheet_ids.get("ОПиУ")
-        if legacy_pnl_id is not None and "ОПиУ - P&L" not in sheet_ids:
-            requests.append(
-                {
-                    "updateSheetProperties": {
-                        "properties": {
-                            "sheetId": legacy_pnl_id,
-                            "title": "ОПиУ - P&L",
-                        },
-                        "fields": "title",
-                    }
-                }
-            )
-            sheet_ids["ОПиУ - P&L"] = legacy_pnl_id
-            sheet_ids.pop("ОПиУ", None)
-
         deprecated_funnel_id = sheet_ids.get("Воронка продаж")
         if deprecated_funnel_id is not None:
             requests.append({"deleteSheet": {"sheetId": deprecated_funnel_id}})
@@ -156,9 +140,6 @@ class DriveService:
             "'Планирование'!AV:BB1000",
             "'Планирование'!BF7:BF1000",
             "'План/Факт'!A6:ZZ1000",
-            "'Операции'!B2:AA5000",
-            "'ДДС'!A1:R200",
-            "'ОПиУ - P&L'!A1:AH200",
             "'Тарифы и комиссии WB'!A1:ZZ1000",
             "'AI Менеджер'!A1:ZZ1000",
             "'UNIT-экономика'!A1:ZZ1000",
@@ -166,10 +147,6 @@ class DriveService:
             "'Рекламные расходы'!A1:ZZ1000",
             "'Динамика ДРР'!A1:ZZ1000",
             "'Динамика СПП'!A1:ZZ1000",
-            "'Складской учет'!A1:ZZ3000",
-            "'Тепловая карта'!A1:ZZ2000",
-            "'План поставок'!A1:ZZ1000",
-            "'ABC Анализ'!A1:ZZ1000",
             "'Логи'!A2:E1000",
         ]
         existing_clear_ranges = [

@@ -74,8 +74,6 @@ class RnpSkuDayMetrics:
     paid_acceptance_rub: float = 0.0  # total acceptance from finance for the day
     revenue_after_spp_rub: float = 0.0  # actual buyout revenue reported by WB
     external_ad_spend_rub: float = 0.0  # server-side copy of row 110
-    tax_rate: float | None = None  # decimal, e.g. 0.07
-    tax_rub: float = 0.0
     roi_pct: float | None = None  # decimal, e.g. 0.25 => 25%
     avg_profit_per_sale_rub: float | None = None
     profit_day_rub: float | None = None
@@ -123,7 +121,6 @@ class RnpSkuMetricsService:
             date_to,
         )
         feedback_rows = await FeedbacksDbService().get_rows_for_nm(spreadsheet_id, nm_id)
-        tax_rate = await _load_operations_tax_rate(spreadsheet_id)
         external_ads_by_day = await _load_external_ads_by_day(
             spreadsheet_id=spreadsheet_id,
             vendor_code=vendor_code,
@@ -311,7 +308,6 @@ class RnpSkuMetricsService:
             day.paid_storage_rub = abs(round(day.paid_storage_rub, 2))
             day.paid_acceptance_rub = abs(round(day.paid_acceptance_rub, 2))
             day.external_ad_spend_rub = round(float(external_ads_by_day.get(day_key, 0.0)), 2)
-            day.tax_rate = tax_rate
 
             if day.latest_price_with_spp is not None:
                 day.latest_price_with_spp = round(float(day.latest_price_with_spp), 2)
@@ -319,9 +315,6 @@ class RnpSkuMetricsService:
             # buyoutSum is WB's actual revenue for the day's buyouts. The
             # latest price snapshot can differ from the historical sale price.
             day.revenue_after_spp_rub = round(float(day.buyout_sum or 0.0), 2)
-
-            if day.tax_rate and day.revenue_after_spp_rub > 0:
-                day.tax_rub = round(day.revenue_after_spp_rub * day.tax_rate, 2)
 
             total_ads = float(day.ad_spend_total or 0.0) + float(day.external_ad_spend_rub or 0.0)
             unit_cost_total = float(day.cost_on_day or 0.0) * float(day.buyout_count or 0)
@@ -334,7 +327,6 @@ class RnpSkuMetricsService:
                 - day.logistics_return_rub
                 - day.paid_storage_rub
                 - day.paid_acceptance_rub
-                - day.tax_rub
                 - total_ads
             )
             has_financial_activity = any(
@@ -348,7 +340,6 @@ class RnpSkuMetricsService:
                     day.logistics_return_rub,
                     day.paid_storage_rub,
                     day.paid_acceptance_rub,
-                    day.tax_rub,
                     total_ads,
                 )
             )
@@ -466,31 +457,6 @@ def _parse_manual_number(value: object) -> float:
         return float(text)
     except ValueError:
         return 0.0
-
-
-async def _load_operations_tax_rate(spreadsheet_id: str) -> float:
-    async with get_session() as session:
-        result = await session.execute(
-            select(ManualInputValue.value_json).where(
-                ManualInputValue.spreadsheet_id == spreadsheet_id,
-                ManualInputValue.entity_type == "operations_sheet",
-                ManualInputValue.entity_key == "__rows__",
-                ManualInputValue.field_key == "row_0002",
-            ).limit(1)
-        )
-        raw = result.scalar_one_or_none()
-    if not raw:
-        return 0.0
-    try:
-        row_values = json.loads(raw)
-    except Exception:
-        row_values = raw
-    if not isinstance(row_values, list) or len(row_values) <= 16:
-        return 0.0
-    tax_rate = _parse_manual_number(row_values[16])
-    if tax_rate > 1.0:
-        tax_rate = tax_rate / 100.0
-    return round(max(tax_rate, 0.0), 6)
 
 
 async def _load_external_ads_by_day(

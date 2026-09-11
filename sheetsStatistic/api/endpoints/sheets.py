@@ -78,7 +78,6 @@ _RNP_CLUSTER_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _PLANNING_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _PLAN_FACT_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _DATE_DEPENDENT_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
-_SUPPLY_PLAN_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _RefreshFactory = Callable[[], Awaitable[None]]
 _RNP_SKU_REFRESH_PENDING: dict[str, _RefreshFactory] = {}
 _RNP_CLUSTER_REFRESH_PENDING: dict[str, _RefreshFactory] = {}
@@ -409,25 +408,6 @@ class ConfigureAppsScriptResponse(BaseModel):
     message: str
 
 
-class RefreshAbcAnalysisRequest(BaseModel):
-    spreadsheet_id: str
-    refresh_scope: str | None = None
-
-
-class RefreshAbcAnalysisResponse(BaseModel):
-    refreshed: bool
-    message: str
-
-
-class RefreshHeatmapRequest(BaseModel):
-    spreadsheet_id: str
-
-
-class RefreshHeatmapResponse(BaseModel):
-    refreshed: bool
-    message: str
-
-
 class RefreshPlanningRequest(BaseModel):
     spreadsheet_id: str
 
@@ -446,32 +426,11 @@ class RefreshPlanFactResponse(BaseModel):
     message: str
 
 
-class RefreshSupplyPlanRequest(BaseModel):
-    spreadsheet_id: str
-
-
-class RefreshSupplyPlanResponse(BaseModel):
-    refreshed: bool
-    message: str
-
-
 class RefreshDateDependentRequest(BaseModel):
     spreadsheet_id: str
 
 
 class RefreshDateDependentResponse(BaseModel):
-    refreshed: bool
-    message: str
-
-
-class RefreshDdsRequest(BaseModel):
-    spreadsheet_id: str
-    # Optional explicit year. When omitted, the year is read from B1
-    # of the ДДС sheet at refresh time.
-    year: int | None = None
-
-
-class RefreshDdsResponse(BaseModel):
     refreshed: bool
     message: str
 
@@ -1092,7 +1051,6 @@ async def _cancel_spreadsheet_refresh_tasks(spreadsheet_id: str) -> int:
         _PLANNING_REFRESH_TASKS,
         _PLAN_FACT_REFRESH_TASKS,
         _DATE_DEPENDENT_REFRESH_TASKS,
-        _SUPPLY_PLAN_REFRESH_TASKS,
     )
     pending_maps = (
         _RNP_SKU_REFRESH_PENDING,
@@ -1468,20 +1426,6 @@ def start_rnp_cluster_refresh_task(
     )
 
 
-async def refresh_abc_analysis_sheet_for_spreadsheet(spreadsheet_id: str, refresh_scope: str = "all") -> None:
-    logger.info(
-        "refresh-abc-analysis skipped: sheet is disabled in the shortened template "
-        f"spreadsheet_id={spreadsheet_id} refresh_scope={refresh_scope}"
-    )
-
-
-async def refresh_heatmap_sheet_for_spreadsheet(spreadsheet_id: str) -> None:
-    logger.info(
-        "refresh-heatmap skipped: sheet is disabled in the shortened template "
-        f"spreadsheet_id={spreadsheet_id}"
-    )
-
-
 async def refresh_planning_sheet_for_spreadsheet(spreadsheet_id: str) -> None:
     from scripts.build_planning_sheet import DEFAULT_TEMPLATE_JSON, main as build_planning_sheet
 
@@ -1528,12 +1472,6 @@ async def run_plan_fact_refresh_in_background(spreadsheet_id: str) -> None:
             f"refresh-plan-fact background failed spreadsheet_id={spreadsheet_id}"
         )
         raise
-
-
-async def refresh_supply_plan_sheet_for_spreadsheet(spreadsheet_id: str) -> None:
-    from scripts.build_supply_plan_sheet import DEFAULT_TEMPLATE_JSON, main as build_supply_plan_sheet
-
-    await build_supply_plan_sheet(DEFAULT_TEMPLATE_JSON, spreadsheet_id)
 
 
 async def refresh_ad_expenses_sheet_for_spreadsheet(
@@ -1603,40 +1541,6 @@ async def refresh_spp_dynamics_sheet_for_spreadsheet(
         )
     else:
         await build_spp_dynamics_sheet(DEFAULT_TEMPLATE_JSON, spreadsheet_id)
-
-
-async def refresh_warehouse_accounting_sheet_for_spreadsheet(
-    spreadsheet_id: str,
-    *,
-    date_from: date | None = None,
-    date_to: date | None = None,
-) -> None:
-    from scripts.build_warehouse_accounting_sheet import (
-        DEFAULT_TEMPLATE_JSON,
-        main as build_warehouse_accounting_sheet,
-        rebuild_date_range as rebuild_warehouse_accounting_date_range,
-    )
-
-    if date_from is not None and date_to is not None:
-        await rebuild_warehouse_accounting_date_range(
-            spreadsheet_id,
-            date_from=date_from,
-            date_to=date_to,
-            template_json=DEFAULT_TEMPLATE_JSON,
-        )
-    else:
-        await build_warehouse_accounting_sheet(DEFAULT_TEMPLATE_JSON, spreadsheet_id)
-
-
-async def refresh_dds_sheet_for_spreadsheet(
-    spreadsheet_id: str,
-    *,
-    year: int | None = None,
-) -> None:
-    logger.info(
-        "refresh-dds skipped: sheet is disabled in the shortened template "
-        f"spreadsheet_id={spreadsheet_id} year={year}"
-    )
 
 
 async def refresh_date_dependent_sheets_for_spreadsheet(spreadsheet_id: str) -> None:
@@ -1735,30 +1639,6 @@ async def refresh_date_dependent_sheets_for_spreadsheet(spreadsheet_id: str) -> 
     )
 
 
-async def run_supply_plan_refresh_in_background(body: RefreshSupplyPlanRequest) -> None:
-    try:
-        await refresh_supply_plan_sheet_for_spreadsheet(body.spreadsheet_id)
-        logger.info(
-            "refresh-supply-plan background complete "
-            f"spreadsheet_id={body.spreadsheet_id}"
-        )
-    except asyncio.CancelledError:
-        logger.info(
-            "refresh-supply-plan background cancelled "
-            f"spreadsheet_id={body.spreadsheet_id}"
-        )
-        raise
-    except Exception:
-        logger.exception(
-            "refresh-supply-plan background failed "
-            f"spreadsheet_id={body.spreadsheet_id}"
-        )
-    finally:
-        current_task = asyncio.current_task()
-        if _SUPPLY_PLAN_REFRESH_TASKS.get(body.spreadsheet_id) is current_task:
-            _SUPPLY_PLAN_REFRESH_TASKS.pop(body.spreadsheet_id, None)
-
-
 async def run_date_dependent_refresh_in_background(body: RefreshDateDependentRequest) -> None:
     try:
         await refresh_date_dependent_sheets_for_spreadsheet(body.spreadsheet_id)
@@ -1781,40 +1661,6 @@ async def run_date_dependent_refresh_in_background(body: RefreshDateDependentReq
         current_task = asyncio.current_task()
         if _DATE_DEPENDENT_REFRESH_TASKS.get(body.spreadsheet_id) is current_task:
             _DATE_DEPENDENT_REFRESH_TASKS.pop(body.spreadsheet_id, None)
-
-
-@router.post(
-    "/refresh-abc-analysis",
-    response_model=RefreshAbcAnalysisResponse,
-    dependencies=[Depends(verify_sheet_api_key)],
-    summary="Rebuild 'ABC Анализ' for the currently selected periods",
-)
-async def refresh_abc_analysis(body: RefreshAbcAnalysisRequest) -> RefreshAbcAnalysisResponse:
-    refresh_scope = body.refresh_scope or "all"
-    logger.info(
-        f"refresh-abc-analysis request for spreadsheet_id={body.spreadsheet_id}, "
-        f"refresh_scope={refresh_scope}"
-    )
-    await refresh_abc_analysis_sheet_for_spreadsheet(body.spreadsheet_id, refresh_scope=refresh_scope)
-    return RefreshAbcAnalysisResponse(
-        refreshed=False,
-        message="ABC Анализ is disabled in the shortened template",
-    )
-
-
-@router.post(
-    "/refresh-heatmap",
-    response_model=RefreshHeatmapResponse,
-    dependencies=[Depends(verify_sheet_api_key)],
-    summary="Rebuild 'Тепловая карта' for the current selectors",
-)
-async def refresh_heatmap(body: RefreshHeatmapRequest) -> RefreshHeatmapResponse:
-    logger.info(f"refresh-heatmap request for spreadsheet_id={body.spreadsheet_id}")
-    await refresh_heatmap_sheet_for_spreadsheet(body.spreadsheet_id)
-    return RefreshHeatmapResponse(
-        refreshed=False,
-        message="Тепловая карта is disabled in the shortened template",
-    )
 
 
 @router.post(
@@ -1866,30 +1712,6 @@ async def refresh_plan_fact(body: RefreshPlanFactRequest) -> RefreshPlanFactResp
 
 
 @router.post(
-    "/refresh-supply-plan",
-    response_model=RefreshSupplyPlanResponse,
-    dependencies=[Depends(verify_sheet_api_key)],
-    summary="Rebuild 'План поставок' for the current selected period",
-)
-async def refresh_supply_plan(body: RefreshSupplyPlanRequest) -> RefreshSupplyPlanResponse:
-    logger.info(f"refresh-supply-plan request for spreadsheet_id={body.spreadsheet_id}")
-    previous_task = _SUPPLY_PLAN_REFRESH_TASKS.get(body.spreadsheet_id)
-    if previous_task and not previous_task.done():
-        return RefreshSupplyPlanResponse(
-            refreshed=True,
-            message="План поставок refresh already running",
-        )
-
-    _SUPPLY_PLAN_REFRESH_TASKS[body.spreadsheet_id] = asyncio.create_task(
-        run_supply_plan_refresh_in_background(body)
-    )
-    return RefreshSupplyPlanResponse(
-        refreshed=True,
-        message="План поставок refresh accepted",
-    )
-
-
-@router.post(
     "/refresh-date-dependent",
     response_model=RefreshDateDependentResponse,
     dependencies=[Depends(verify_sheet_api_key)],
@@ -1916,23 +1738,6 @@ async def refresh_date_dependent(body: RefreshDateDependentRequest) -> RefreshDa
     return RefreshDateDependentResponse(
         refreshed=True,
         message="Дата-dependent refresh accepted",
-    )
-
-
-@router.post(
-    "/refresh-dds",
-    response_model=RefreshDdsResponse,
-    dependencies=[Depends(verify_sheet_api_key)],
-    summary="Rebuild 'ДДС' row 5 for the year selected in B1",
-)
-async def refresh_dds(body: RefreshDdsRequest) -> RefreshDdsResponse:
-    logger.info(
-        f"refresh-dds request for spreadsheet_id={body.spreadsheet_id} year={body.year}"
-    )
-    await refresh_dds_sheet_for_spreadsheet(body.spreadsheet_id, year=body.year)
-    return RefreshDdsResponse(
-        refreshed=False,
-        message="ДДС is disabled in the shortened template",
     )
 
 
@@ -2040,8 +1845,8 @@ async def save_cost_history(body: SaveCostHistoryRequest) -> SaveCostHistoryResp
       2. S:... history-fix mode — replace the whole history for one nm_id so
          that manual corrections on the sheet overwrite stale DB rows too.
 
-    Rebuilds of metric sheets (РНП по кабинету, РНП по SKU, РНП по склейке,
-    ABC, ОПиУ) are NOT triggered here — they pick up the new history on the
+    Rebuilds of metric sheets (РНП по кабинету, РНП по SKU, РНП по склейке)
+    are NOT triggered here — they pick up the new history on the
     next manual or nightly rebuild.
     """
     from services.storage.nm_cost_history_db import NmCostHistoryService

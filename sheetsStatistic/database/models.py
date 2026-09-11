@@ -487,8 +487,7 @@ class FinanceDetailedDaily(Base):
     """WB finance detailed rows per spreadsheet and report date.
 
     Columns mirror the ``POST /api/finance/v1/sales-reports/detailed`` response
-    and are intentionally trimmed to the subset that is actually used by
-    ``ABC Анализ``, ``ДДС`` and ``ОПиУ - P&L``.
+    and are intentionally trimmed to the subset used by the RNP reports.
     """
 
     __tablename__ = "finance_detailed_daily"

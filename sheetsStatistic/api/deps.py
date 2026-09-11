@@ -29,7 +29,6 @@ _request_times: dict[tuple[str, str], deque[float]] = defaultdict(deque)
 _EXPENSIVE_SHEET_PATHS = {
     "/api/v1/sheets/refresh-planning",
     "/api/v1/sheets/refresh-plan-fact",
-    "/api/v1/sheets/refresh-supply-plan",
     "/api/v1/sheets/refresh-date-dependent",
     "/api/v1/sheets/refresh-rnp-store",
     "/api/v1/sheets/refresh-rnp-sku",

@@ -57,11 +57,9 @@ def test_rnp_roi_and_profit_use_actual_buyout_sum() -> None:
 
     assert cluster_source.count("revenue_after_spp = buyout_sum") == 2
     assert "revenue_after_spp = buyout_count * avg_price_after_member" not in cluster_source
-    assert cluster_source.count("tax_rub = revenue_after_spp * tax_rate") == 2
     assert cluster_source.count("profit_day_num = (\n                        revenue_after_spp") == 1
     assert cluster_source.count("profit_day_num = (\n                    revenue_after_spp") == 1
 
     assert "day.revenue_after_spp_rub = round(float(day.buyout_sum or 0.0), 2)" in sku_source
     assert "float(day.latest_price_with_spp or 0.0) * float(day.buyout_count or 0)" not in sku_source
-    assert "day.tax_rub = round(day.revenue_after_spp_rub * day.tax_rate, 2)" in sku_source
     assert "profit_before_roi = (\n                day.revenue_after_spp_rub" in sku_source

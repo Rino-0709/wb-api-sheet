@@ -23,28 +23,25 @@ Scheduler (APScheduler):
   → Fetch WB APIs → Write sheet → Notify via Telegram
 ```
 
-## Data Flow
+## Supported workbook
 
-```
-Wildberries APIs                  Google Sheets template (21 sheets)
-────────────────                  ─────────────────────────────────
-seller-analytics-api  ──► Воронка продаж  (raw, ~20k rows)
-  /api/v1/nm-report         ↓ SUMIFS formulas
-  /detail               Общая / ОП / ОП+ / Склейка / etc.
+This shortened version uses the following tabs, defined in
+`services/sheets/client_template.py`:
 
-statistics-api        ──► Продажи         (raw, ~5k rows)
-  /api/v1/supplier/sales    ↓ SUMIFS
-                        Выручка / Заказы / Остатки / etc.
+1. РНП по кабинету
+2. РНП по SKU
+3. РНП по склейке
+4. Внешняя реклама и самовыкупы
+5. Мои товары
+6. Дата
+7. Планирование
+8. План/Факт
+9. __service_config (service configuration)
+10. _Технический (helper data)
 
-advert-api            ──► РК Стата        (raw, ~5k rows)
-  /adv/v2/fullstats         ↓ SUMIFS
-  /adv/v2/auto/stat     ДРР / Расходы РК / Общая (ad rows)
-
-                      ──► РК Зоны показов / ТурбоМинимум
-                              ↓ ОП+ (TurboMinimum rows)
-```
-
----
+Wildberries data is collected into PostgreSQL. Reports are rebuilt from stored
+metrics and manual inputs. RNP profit and ROI calculations do not deduct tax
+in this version.
 
 ## Setup
 

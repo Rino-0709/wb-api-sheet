@@ -3,7 +3,6 @@ const RNP_STORE_SHEET = 'РНП по кабинету';
 const RNP_SKU_SHEET = 'РНП по SKU';
 const RNP_CLUSTER_SHEET = 'РНП по склейке';
 const EXTERNAL_ADS_SELF_BUYOUTS_SHEET = 'Внешняя реклама и самовыкупы';
-const OPERATIONS_SHEET = 'Операции';
 const MY_PRODUCTS_SHEET = 'Мои товары';
 const PLANNING_SHEET = 'Планирование';
 const PLAN_FACT_SHEET = 'План/Факт';
@@ -61,20 +60,6 @@ const EXTERNAL_MANUAL_SEPARATOR_COL = 10; // J
 const EXTERNAL_MANUAL_ENTITY = 'external_ads_self_buyouts';
 const EXTERNAL_MANUAL_ENTITY_KEY = '__rows__';
 const EXTERNAL_MANUAL_DATE = '1970-01-01';
-
-const OPERATIONS_FIRST_DATA_ROW = 2;
-const OPERATIONS_FIRST_DATA_COL = 2; // B
-const OPERATIONS_LAST_DATA_COL = 27; // AA
-const OPERATIONS_ENTITY = 'operations_sheet';
-const OPERATIONS_ENTITY_KEY = '__rows__';
-const OPERATIONS_MANUAL_DATE = '1970-01-01';
-
-const DDS_FIRST_DATA_ROW = 1;
-const DDS_FIRST_DATA_COL = 1; // A
-const DDS_LAST_DATA_COL = 18; // R
-const DDS_ENTITY = 'dds_sheet';
-const DDS_ENTITY_KEY = '__rows__';
-const DDS_MANUAL_DATE = '1970-01-01';
 
 const PLANNING_SELECTOR_RANGE = 'AO1:AQ3';
 const PLANNING_FIRST_DATA_ROW = 7;
@@ -196,11 +181,6 @@ function onEditInstallable(e) {
 
   if (sheetName === EXTERNAL_ADS_SELF_BUYOUTS_SHEET) {
     syncExternalAdsSelfBuyoutsEdit_(e);
-    return;
-  }
-
-  if (sheetName === OPERATIONS_SHEET) {
-    syncOperationsSheetEdit_(e);
     return;
   }
 
@@ -900,42 +880,6 @@ function serializeManualPayloadValue_(value) {
 
 function isExternalAdsSelfBuyoutsPayloadEmpty_(payload) {
   const values = payload.left.concat(payload.right);
-  return values.every((value) => value === '' || value === null || value === false);
-}
-
-function syncOperationsSheetEdit_(e) {
-  const range = e.range;
-  const firstRow = range.getRow();
-  const lastRow = range.getLastRow();
-  const firstCol = range.getColumn();
-  const lastCol = range.getLastColumn();
-
-  if (lastRow < OPERATIONS_FIRST_DATA_ROW) return;
-  if (firstCol > OPERATIONS_LAST_DATA_COL || lastCol < OPERATIONS_FIRST_DATA_COL) return;
-
-  const sheet = range.getSheet();
-  for (let row = Math.max(firstRow, OPERATIONS_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-    saveOperationsSheetRow_(sheet, row);
-  }
-}
-
-function saveOperationsSheetRow_(sheet, row) {
-  const rowValues = sheet
-    .getRange(row, OPERATIONS_FIRST_DATA_COL, 1, OPERATIONS_LAST_DATA_COL - OPERATIONS_FIRST_DATA_COL + 1)
-    .getValues()[0]
-    .map(serializeManualPayloadValue_);
-
-  const value = isOperationsSheetRowEmpty_(rowValues) ? '' : rowValues;
-  saveManualValueToApi_(
-    OPERATIONS_ENTITY,
-    OPERATIONS_ENTITY_KEY,
-    'row_' + String(row).padStart(4, '0'),
-    OPERATIONS_MANUAL_DATE,
-    value
-  );
-}
-
-function isOperationsSheetRowEmpty_(values) {
   return values.every((value) => value === '' || value === null || value === false);
 }
 

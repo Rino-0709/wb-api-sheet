@@ -17,7 +17,6 @@ from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
 from services.storage.nm_cost_history_db import NmCostHistoryService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
-from services.storage.rnp_sku_metrics import _load_operations_tax_rate
 
 
 def _rgb(r: int, g: int, b: int) -> dict[str, float]:
@@ -2165,13 +2164,6 @@ async def create_rnp_cluster_sheet(
             finance_totals_by_day = {}
             finance_totals_by_nm_day = {}
 
-    tax_rate = 0.0
-    try:
-        tax_rate = await _load_operations_tax_rate(sid)
-    except Exception as exc:
-        logger.warning(f"РНП по склейке: failed to load operations tax rate for ROI: {exc}")
-        tax_rate = 0.0
-
     for col_idx, spec in day_specs:
 
         col = spec["col"]
@@ -2513,7 +2505,6 @@ async def create_rnp_cluster_sheet(
                 logistics_total_member = float(member_finance.get("logistics_to_rub") or 0.0) + float(member_finance.get("logistics_back_rub") or 0.0)
                 revenue_after_spp = buyout_sum
                 buyout_cost_total_member = buyout_count * float(cost_on_day or 0.0)
-                tax_rub = revenue_after_spp * tax_rate if revenue_after_spp > 0 and tax_rate > 0 else 0.0
                 ads_total_member = ad_spend + float(storage_external_rub or 0.0)
                 storage_total_member = float(member_finance.get("paid_storage_rub") or 0.0)
                 acceptance_total_member = float(member_finance.get("paid_acceptance_rub") or 0.0)
@@ -2527,7 +2518,6 @@ async def create_rnp_cluster_sheet(
                         - logistics_total_member
                         - storage_total_member
                         - acceptance_total_member
-                        - tax_rub
                         - ads_total_member
                     )
                     if buyout_cost_total_member > 0:
@@ -2632,7 +2622,6 @@ async def create_rnp_cluster_sheet(
             logistics_total_member = float(member_finance.get("logistics_to_rub") or 0.0) + float(member_finance.get("logistics_back_rub") or 0.0)
             revenue_after_spp = buyout_sum
             buyout_cost_total_member = buyout_count * float(cost_on_day or 0.0)
-            tax_rub = revenue_after_spp * tax_rate if revenue_after_spp > 0 and tax_rate > 0 else 0.0
             ads_total_member = ad_spend + float(storage_external_rub or 0.0)
             storage_total_member = float(member_finance.get("paid_storage_rub") or 0.0)
             acceptance_total_member = float(member_finance.get("paid_acceptance_rub") or 0.0)
@@ -2646,7 +2635,6 @@ async def create_rnp_cluster_sheet(
                     - logistics_total_member
                     - storage_total_member
                     - acceptance_total_member
-                    - tax_rub
                     - ads_total_member
                 )
                 if buyout_cost_total_member > 0:
