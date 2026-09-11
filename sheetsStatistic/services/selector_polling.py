@@ -72,7 +72,7 @@ async def _load_active_spreadsheets() -> list[str]:
             outerjoin(
                 UserSheet,
                 ClientAccount,
-                ClientAccount.legacy_telegram_id == UserSheet.telegram_id,
+                ClientAccount.id == UserSheet.client_id,
             )
             .outerjoin(
                 ClientSpreadsheet,

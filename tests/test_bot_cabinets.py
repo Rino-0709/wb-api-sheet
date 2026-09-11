@@ -1,0 +1,146 @@
+"""Run with PYTHONPATH=telegramBot, separately from backend tests."""
+import asyncio
+import os
+import unittest
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.base import StorageKey
+from database.models import CabinetNotification
+from handlers import sheet, key_input
+from keyboards.inline import main_menu_kb
+from services.delayed_notifications import send_cabinet_notifications
+
+
+class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.storage = MemoryStorage()
+        self.state = FSMContext(self.storage, StorageKey(bot_id=1, chat_id=101, user_id=101))
+        self.target = SimpleNamespace(answer=AsyncMock())
+        self.call = SimpleNamespace(answer=AsyncMock(), message=self.target, from_user=SimpleNamespace(id=101))
+
+    async def asyncTearDown(self):
+        await self.storage.close()
+
+    async def test_add_name_then_key(self):
+        await sheet.cb_add_cabinet(self.call, self.state)
+        self.assertEqual(await self.state.get_state(), key_input.KeyInputStates.waiting_for_name.state)
+        message = SimpleNamespace(text="  Shop   A ", answer=AsyncMock())
+        await key_input.handle_cabinet_name(message, self.state)
+        self.assertEqual(await self.state.get_data(), {"cabinet_name": "Shop A", "cabinet_id": None})
+        self.assertEqual(await self.state.get_state(), key_input.KeyInputStates.waiting_for_key.state)
+        callbacks = [b.callback_data for row in main_menu_kb().inline_keyboard for b in row]
+        self.assertIn("add_cabinet", callbacks)
+        self.assertNotIn("subscribe", callbacks)
+
+    async def test_callback_uses_owner_not_bot_message_sender(self):
+        self.call.data = "cabinet_key:22"
+        result = SimpleNamespace(success=True, cabinet_name="Shop <A>")
+        with patch.object(sheet._backend, "get_sheet_status", AsyncMock(return_value=result)) as get:
+            await sheet.cb_cabinet_key(self.call, self.state)
+        get.assert_awaited_once_with(101, 22)
+        self.assertEqual((await self.state.get_data())["cabinet_id"], 22)
+        self.assertIn("Shop &lt;A&gt;", self.target.answer.await_args.args[0])
+
+    async def test_key_submission_keeps_selected_cabinet_and_message_time(self):
+        from services.backend_service import SheetCreationResult
+        await self.state.update_data(cabinet_id=22, cabinet_name="Shop A")
+        sent_at = datetime(2026, 9, 11, 4, 45, tzinfo=timezone.utc)
+        message = SimpleNamespace(
+            text="dummy-api-key", date=sent_at, answer=AsyncMock(), delete=AsyncMock(),
+            from_user=SimpleNamespace(id=101, first_name="Seller", last_name=None, username="seller"),
+        )
+        result = SheetCreationResult(success=True, existing_sheet=True, cabinet_id=22, cabinet_name="Shop A")
+        with patch.object(key_input._backend, "create_sheet", AsyncMock(return_value=result)) as create:
+            with patch.object(key_input, "is_valid_wb_api_key", return_value=True):
+                await key_input.handle_wb_key(message, self.state, has_active_subscription=False)
+        kwargs = create.await_args.kwargs
+        self.assertEqual(kwargs["cabinet_id"], 22)
+        self.assertEqual(kwargs["user_id"], 101)
+        self.assertEqual(kwargs["key_received_at"], sent_at.isoformat())
+        self.assertNotEqual(kwargs["encrypted_wb_key"], message.text)
+        message.delete.assert_awaited_once()
+        self.assertIsNone(await self.state.get_state())
+
+    async def test_backend_error_does_not_show_cached_sheet(self):
+        self.call.data = "cabinet:22"
+        with patch.object(sheet._backend, "get_sheet_status", AsyncMock(return_value=SimpleNamespace(success=False))):
+            await sheet.cb_cabinet(self.call, self.state)
+        self.assertNotIn("https://", str(self.target.answer.await_args))
+
+
+@unittest.skipUnless(os.getenv("CABINET_TEST_DB_URL"), "Set disposable local CABINET_TEST_DB_URL")
+class CabinetDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        url = os.environ["CABINET_TEST_DB_URL"]
+        if "127.0.0.1" not in url and "localhost" not in url:
+            raise RuntimeError("Only local disposable DB is allowed")
+        self.schema = "bot_cabinet_test_" + uuid.uuid4().hex
+        self.root = create_async_engine(url)
+        async with self.root.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+        self.engine = create_async_engine(url, connect_args={"server_settings": {"search_path": self.schema}})
+        async with self.engine.begin() as conn:
+            await conn.run_sync(CabinetNotification.__table__.create)
+        factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        @asynccontextmanager
+        async def session():
+            async with factory() as db:
+                async with db.begin():
+                    yield db
+        self.session = session
+        self.patch = patch("services.delayed_notifications.get_session", session)
+        self.patch.start()
+        self.bot = SimpleNamespace(send_message=AsyncMock())
+        self.now = datetime.now(timezone.utc)
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+        await self.engine.dispose()
+        async with self.root.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+        await self.root.dispose()
+
+    async def add(self, cabinet_id, hours=0):
+        async with self.session() as db:
+            db.add(CabinetNotification(
+                cabinet_id=cabinet_id, user_id=101, cabinet_name=f"Shop {cabinet_id}",
+                sheet_url=f"https://docs.google.com/spreadsheets/d/{cabinet_id}/edit",
+                due_at=self.now + timedelta(hours=hours),
+            ))
+
+    async def test_two_timers_and_duplicate_pollers(self):
+        await self.add(11)
+        await self.add(22, hours=1)
+        await asyncio.gather(send_cabinet_notifications(self.bot), send_cabinet_notifications(self.bot))
+        self.assertEqual(self.bot.send_message.await_count, 1)
+        sent = self.bot.send_message.await_args.kwargs
+        self.assertEqual(sent["chat_id"], 101)
+        self.assertIn("Shop 11", sent["text"])
+        callbacks = [b.callback_data for row in sent["reply_markup"].inline_keyboard for b in row]
+        self.assertIn("cabinet_key:11", callbacks)
+        async with self.session() as db:
+            await db.execute(text("UPDATE cabinet_notification SET due_at=:now WHERE cabinet_id=22"), {"now": self.now})
+        await send_cabinet_notifications(self.bot)
+        self.assertEqual(self.bot.send_message.await_count, 2)
+
+    async def test_failed_delivery_is_kept_for_retry(self):
+        await self.add(11)
+        self.bot.send_message.side_effect = RuntimeError("temporary Telegram outage")
+        await send_cabinet_notifications(self.bot)
+        async with self.session() as db:
+            row = await db.get(CabinetNotification, 1)
+            self.assertIsNone(row.sent_at)
+            self.assertEqual(row.attempts, 1)
+            self.assertGreater(row.due_at, self.now)
+
+
+if __name__ == "__main__":
+    unittest.main()

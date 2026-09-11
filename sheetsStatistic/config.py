@@ -137,8 +137,8 @@ class Settings(BaseSettings):
     # First collect WB data in the background, then rebuild sheets from DB.
     nightly_data_collection_window_minutes: int = 240
     nightly_background_stop_before_next_minutes: int = 240
-    reduced_service_mode: bool = False
-    reduced_selector_polling_enabled: bool = False
+    reduced_service_mode: bool = True
+    reduced_selector_polling_enabled: bool = True
     reduced_selector_poll_interval_seconds: int = 15
 
     # ── Misc ──────────────────────────────────────────────────────────────────

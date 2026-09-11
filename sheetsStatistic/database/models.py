@@ -122,19 +122,27 @@ class SyncJobStatus(str, enum.Enum):
 
 class UserSheet(Base):
     """
-    Maps a Telegram user to their personal Google Sheet.
+    Maps one named WB cabinet to its owner and Google Sheet.
 
-    One row per user. We store:
+    One row per cabinet; telegram_id is the owner, id is the job scope. We store:
     - spreadsheet_id   — the Google Sheets file ID
     - spreadsheet_url  — shareable URL returned to the bot
     - wb_api_key_encrypted — Fernet-encrypted key (mirrored from bot DB for convenience)
     """
 
     __tablename__ = "user_sheets"
+    __table_args__ = (UniqueConstraint("telegram_id", "seller_sid", name="uq_cabinet_owner_seller"),)
+
+    cabinet_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    seller_sid: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    client_id: Mapped[int | None] = mapped_column(
+        ForeignKey("client_account.id"), unique=True, nullable=True
+    )
+    link_available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     telegram_id: Mapped[int] = mapped_column(
-        BigInteger, unique=True, nullable=False, index=True
+        BigInteger, nullable=False, index=True
     )
 
     spreadsheet_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
@@ -1619,3 +1627,17 @@ class WbTariffReturnDaily(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class CabinetNotification(Base):
+    __tablename__ = "cabinet_notification"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cabinet_id: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cabinet_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    sheet_url: Mapped[str] = mapped_column(Text, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -113,9 +113,9 @@ def _make_test_client_trigger() -> CronTrigger:
     return _offset_trigger(base_hour=base_hour, offset_minutes=20)
 
 
-def _make_weekly_finance_trigger(telegram_id: int) -> CronTrigger:
+def _make_weekly_finance_trigger(cabinet_id: int) -> CronTrigger:
     evening_base_hour = 18
-    offset_minutes = telegram_id % 240
+    offset_minutes = cabinet_id % 240
     total_minutes = (evening_base_hour * 60 + offset_minutes) % (24 * 60)
     hour = total_minutes // 60
     minute = total_minutes % 60
@@ -129,7 +129,7 @@ def _make_test_client_weekly_finance_trigger() -> CronTrigger:
     return CronTrigger(day_of_week="wed", hour=hour, minute=minute, timezone=_scheduler_timezone())
 
 
-async def _get_user_batch_index(telegram_id: int) -> int | None:
+async def _get_user_batch_index(cabinet_id: int) -> int | None:
     async with get_session() as session:
         worker = (
             await session.execute(
@@ -144,13 +144,13 @@ async def _get_user_batch_index(telegram_id: int) -> int | None:
                 UserSheet.spreadsheet_id.is_not(None),
                 UserSheet.wb_api_key_encrypted.is_not(None),
             )
-            .order_by(UserSheet.created_at, UserSheet.telegram_id)
+            .order_by(UserSheet.created_at, UserSheet.id)
         )
         if worker is not None:
             stmt = (
                 stmt.join(
                     ClientAccount,
-                    ClientAccount.legacy_telegram_id == UserSheet.telegram_id,
+                    ClientAccount.id == UserSheet.client_id,
                 )
                 .where(
                     ClientAccount.is_active == True,
@@ -161,29 +161,29 @@ async def _get_user_batch_index(telegram_id: int) -> int | None:
         target_index = None
         for batch_index, user in enumerate(users):
             user.update_offset_minutes = _batch_offset_minutes(batch_index)
-            if user.telegram_id == telegram_id:
+            if user.id == cabinet_id:
                 target_index = batch_index
 
     return target_index
 
 
-async def add_user_job(telegram_id: int, batch_index: int | None = None) -> None:
+async def add_user_job(cabinet_id: int, batch_index: int | None = None) -> None:
     """Add or replace one user's daily update job."""
     if not settings.enable_scheduler:
         logger.info(
-            f"Nightly scheduler disabled: skipping daily update job for telegram_id={telegram_id}"
+            f"Nightly scheduler disabled: skipping daily update job for cabinet_id={cabinet_id}"
         )
         return
     if batch_index is None:
-        batch_index = await _get_user_batch_index(telegram_id)
+        batch_index = await _get_user_batch_index(cabinet_id)
     if batch_index is None:
         logger.warning(
-            f"Cannot schedule telegram_id={telegram_id}: active worker assignment not found"
+            f"Cannot schedule cabinet_id={cabinet_id}: active worker assignment not found"
         )
         return
 
-    data_job_id = f"data_collect_{telegram_id}"
-    update_job_id = f"update_{telegram_id}"
+    data_job_id = f"data_collect_{cabinet_id}"
+    update_job_id = f"update_{cabinet_id}"
     data_trigger = _make_trigger(batch_index)
     rebuild_trigger = _make_trigger(
         batch_index,
@@ -193,7 +193,7 @@ async def add_user_job(telegram_id: int, batch_index: int | None = None) -> None
     scheduler.add_job(
         func=run_data_collection_for_user,
         trigger=data_trigger,
-        args=[telegram_id],
+        args=[cabinet_id],
         id=data_job_id,
         replace_existing=True,
         misfire_grace_time=3600,
@@ -203,7 +203,7 @@ async def add_user_job(telegram_id: int, batch_index: int | None = None) -> None
     scheduler.add_job(
         func=run_update_for_user,
         trigger=rebuild_trigger,
-        args=[telegram_id],
+        args=[cabinet_id],
         id=update_job_id,
         replace_existing=True,
         misfire_grace_time=6 * 3600,
@@ -217,7 +217,7 @@ async def add_user_job(telegram_id: int, batch_index: int | None = None) -> None
         base_hour * 60 + offset + _data_collection_window_minutes()
     ) % (24 * 60)
     logger.info(
-        f"Scheduled nightly data collection for telegram_id={telegram_id} "
+        f"Scheduled nightly data collection for cabinet_id={cabinet_id} "
         f"at {data_total_minutes // 60:02d}:{data_total_minutes % 60:02d} {_scheduler_timezone()} "
         f"and rebuild at {rebuild_total_minutes // 60:02d}:{rebuild_total_minutes % 60:02d} {_scheduler_timezone()} "
         f"(batch={batch_index // _batch_size() + 1})"
@@ -273,27 +273,27 @@ def add_test_client_job() -> bool:
     return True
 
 
-def add_user_weekly_finance_job(telegram_id: int) -> None:
+def add_user_weekly_finance_job(cabinet_id: int) -> None:
     logger.info(
-        f"Weekly finance schedule skipped for telegram_id={telegram_id}: "
+        f"Weekly finance schedule skipped for cabinet_id={cabinet_id}: "
         "finance detailed is handled by background nightly streams"
     )
     return
-    job_id = f"weekly_finance_{telegram_id}"
-    trigger = _make_weekly_finance_trigger(telegram_id)
+    job_id = f"weekly_finance_{cabinet_id}"
+    trigger = _make_weekly_finance_trigger(cabinet_id)
     scheduler.add_job(
         func=run_weekly_finance_for_user,
         trigger=trigger,
-        args=[telegram_id],
+        args=[cabinet_id],
         id=job_id,
         replace_existing=True,
         misfire_grace_time=6 * 3600,
         max_instances=1,
         coalesce=True,
     )
-    total_minutes = (18 * 60) + (telegram_id % 240)
+    total_minutes = (18 * 60) + (cabinet_id % 240)
     logger.info(
-        f"Scheduled weekly finance for telegram_id={telegram_id} "
+        f"Scheduled weekly finance for cabinet_id={cabinet_id} "
         f"at {total_minutes // 60:02d}:{total_minutes % 60:02d} {_scheduler_timezone()} every Wednesday"
     )
 
@@ -374,20 +374,20 @@ def add_wb_tariffs_nightly_job() -> None:
     )
 
 
-def remove_user_job(telegram_id: int) -> None:
+def remove_user_job(cabinet_id: int) -> None:
     """Remove one user's scheduled update job."""
-    job_id = f"update_{telegram_id}"
-    data_job_id = f"data_collect_{telegram_id}"
-    weekly_job_id = f"weekly_finance_{telegram_id}"
+    job_id = f"update_{cabinet_id}"
+    data_job_id = f"data_collect_{cabinet_id}"
+    weekly_job_id = f"weekly_finance_{cabinet_id}"
     if scheduler.get_job(data_job_id):
         scheduler.remove_job(data_job_id)
-        logger.info(f"Removed scheduled data collection job for telegram_id={telegram_id}")
+        logger.info(f"Removed scheduled data collection job for cabinet_id={cabinet_id}")
     if scheduler.get_job(job_id):
         scheduler.remove_job(job_id)
-        logger.info(f"Removed scheduled rebuild job for telegram_id={telegram_id}")
+        logger.info(f"Removed scheduled rebuild job for cabinet_id={cabinet_id}")
     if scheduler.get_job(weekly_job_id):
         scheduler.remove_job(weekly_job_id)
-        logger.info(f"Removed weekly finance job for telegram_id={telegram_id}")
+        logger.info(f"Removed weekly finance job for cabinet_id={cabinet_id}")
 
 
 async def load_all_user_jobs() -> None:
@@ -411,7 +411,7 @@ async def load_all_user_jobs() -> None:
                         UserSheet.spreadsheet_id.is_not(None),
                         UserSheet.wb_api_key_encrypted.is_not(None),
                     )
-                    .order_by(UserSheet.created_at, UserSheet.telegram_id)
+                    .order_by(UserSheet.created_at, UserSheet.id)
                 )
             ).scalars().all()
         else:
@@ -420,7 +420,7 @@ async def load_all_user_jobs() -> None:
                     select(UserSheet)
                     .join(
                         ClientAccount,
-                        ClientAccount.legacy_telegram_id == UserSheet.telegram_id,
+                        ClientAccount.id == UserSheet.client_id,
                     )
                     .where(
                         UserSheet.is_active == True,
@@ -429,7 +429,7 @@ async def load_all_user_jobs() -> None:
                         ClientAccount.is_active == True,
                         ClientAccount.worker_id == worker.id,
                     )
-                    .order_by(UserSheet.created_at, UserSheet.telegram_id)
+                    .order_by(UserSheet.created_at, UserSheet.id)
                 )
             ).scalars().all()
 
@@ -437,8 +437,8 @@ async def load_all_user_jobs() -> None:
             user.update_offset_minutes = _batch_offset_minutes(batch_index)
 
     for batch_index, user in enumerate(users):
-        await add_user_job(user.telegram_id, batch_index=batch_index)
-        add_user_weekly_finance_job(user.telegram_id)
+        await add_user_job(user.id, batch_index=batch_index)
+        add_user_weekly_finance_job(user.id)
         count += 1
 
     test_job_added = add_test_client_job()

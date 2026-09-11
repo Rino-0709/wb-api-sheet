@@ -116,12 +116,12 @@ async def sync_weekly_finance_if_needed(
     )
 
 
-async def run_weekly_finance_for_user(telegram_id: int) -> None:
-    logger.info(f"=== Starting weekly finance sync for telegram_id={telegram_id} ===")
+async def run_weekly_finance_for_user(cabinet_id: int) -> None:
+    logger.info(f"=== Starting weekly finance sync for cabinet_id={cabinet_id} ===")
     async with get_session() as session:
         user_sheet = (
             await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+                select(UserSheet).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one_or_none()
         if (
@@ -130,7 +130,7 @@ async def run_weekly_finance_for_user(telegram_id: int) -> None:
             or not user_sheet.spreadsheet_id
             or not user_sheet.wb_api_key_encrypted
         ):
-            logger.info(f"Weekly finance skipped for telegram_id={telegram_id}: no active sheet/key")
+            logger.info(f"Weekly finance skipped for cabinet_id={cabinet_id}: no active sheet/key")
             return
         wb_api_key = decrypt_key(user_sheet.wb_api_key_encrypted)
         spreadsheet_id = str(user_sheet.spreadsheet_id)

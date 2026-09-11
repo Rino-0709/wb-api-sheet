@@ -1,32 +1,9 @@
-# sheetsStatistic — WB Statistic Backend Service
+# WB Statistic RNP: backend
 
-FastAPI service that:
-1. Fetches Wildberries statistics via official WB APIs
-2. Writes data into individual Google Sheets for each seller
-3. Schedules daily updates (staggered by user_id)
-4. Notifies sellers via Telegram after each update
+Рабочая версия проекта находится в `WbStatisticRnp`. Следующий запуск рассчитан
+на новую пустую PostgreSQL-базу. Старые серверы и конфигурации не используются.
 
----
-
-## Architecture
-
-```
-telegramBot (aiogram)       sheetsStatistic (FastAPI)
-──────────────────────       ─────────────────────────
-User pays & sends key   ──► POST /api/v1/sheets/create
-                             │  → copy master template
-                             │  → write fresh WB data
-                             └► return sheet_url
-
-Scheduler (APScheduler):
-  Every 24h per user:  run_update_for_user(telegram_id)
-  → Fetch WB APIs → Write sheet → Notify via Telegram
-```
-
-## Supported workbook
-
-This shortened version uses the following tabs, defined in
-`services/sheets/client_template.py`:
+## Поддерживаемые листы
 
 1. РНП по кабинету
 2. РНП по SKU
@@ -36,12 +13,47 @@ This shortened version uses the following tabs, defined in
 6. Дата
 7. Планирование
 8. План/Факт
-9. __service_config (service configuration)
-10. _Технический (helper data)
 
-Wildberries data is collected into PostgreSQL. Reports are rebuilt from stored
-metrics and manual inputs. RNP profit and ROI calculations do not deduct tax
-in this version.
+Служебные листы: `__service_config`, `_Технический`.
+Налог в этой версии не учитывается.
+
+## Сценарий клиента
+
+1. Бесплатный бот: «Добавить кабинет», название, API-ключ WB.
+2. Backend проверяет продавца через WB seller-info, сохраняет его `sid`.
+3. Копирует настроенный шаблон; название файла содержит название кабинета.
+4. Создаёт отдельные ключ, таблицу, прогресс и фоновые задания кабинета.
+5. Ссылка становится доступна через 8 часов после времени сообщения с первым
+   принятым ключом. Готовность воронки не является условием выдачи ссылки.
+6. Бот опрашивает сохранённые уведомления раз в минуту. Перезапуск не теряет
+   таймер; недоступность сервера или Telegram может задержать доставку.
+7. В «Мои кабинеты» клиент открывает конкретную таблицу или заменяет её ключ.
+   Ключ другого WB-продавца отклоняется до изменения сохранённых данных.
+8. Повторное добавление того же продавца тем же владельцем возвращает существующий
+   кабинет: без новой таблицы, смены ключа и сброса таймера.
+9. Удаление аккаунта удаляет ВСЕ его кабинеты, их таблицы и уведомления.
+
+Таблица доступна для редактирования всем, у кого есть ссылка. Её нельзя публиковать.
+Инструкция клиенту: «Ручные данные» → «Установить автообновление».
+
+## Структура данных и обновления
+
+`user_sheets.id` является ID кабинета, `telegram_id` является ID владельца.
+У кабинета отдельный `client_account`, связанный через `user_sheets.client_id`.
+Ключи, прогресс и задания связаны с этим клиентом, а метрики с `spreadsheet_id`.
+Telegram-профиль владельца в боте не используется для хранения единственной ссылки.
+
+При создании кабинета backend в той же транзакции записывает
+`cabinet_notification`. Бот отправляет ссылку из этой записи, даже если ответ
+создания не дошёл до клиента. Смена ключа не меняет `link_available_at`.
+Доставка уведомлений допускает повтор после сбоя между отправкой Telegram и
+фиксацией транзакции; строгая exactly-once доставка через Telegram не гарантируется.
+
+Фоновый координатор проверяет задачи раз в минуту, сохраняя курсоры и сроки
+следующих попыток в БД. Воронка собирается по два соседних дня с интервалом
+30 минут; существующие лимиты, обработка 429 и схема загрузки не ускорялись.
+Ночная загрузка и пересборка назначаются пакетами по ID кабинета.
+Время задаётся `SCHEDULER_*` и `NIGHTLY_*`, а не остатком Telegram ID.
 
 ## Current product costs
 
@@ -63,178 +75,71 @@ The function is safe to run again after conversion. A customized or expanded
 history layout must be reviewed separately. Clear example costs in the template
 if needed, and install workbook triggers using the sheet menu.
 
-## Setup
+## Настройка нового сервера
 
-### 1. Install dependencies
+Используйте новые `.env` из `.env.example`, не старые секреты.
+Установите зависимости отдельно для backend и бота.
 
-```bash
-cd sheetsStatistic
-python -m venv .venv
-.venv\Scripts\activate          # Windows
-# source .venv/bin/activate     # Linux/macOS
-pip install -r requirements.txt
-```
+- `REDUCED_SERVICE_MODE=true`, `REDUCED_SELECTOR_POLLING_ENABLED=true`.
+- В боте `BOT_MODE=free_rnp`; оплата и подписка не нужны.
+- У бота и backend одна БД и одинаковый `FERNET_KEY`.
+- `BACKEND_API_KEY` бота соответствует `API_KEY` backend.
+- `CLIENT_STARTER_SPREADSHEET_ID`: подтверждённый актуальный шаблон.
+- `DRIVE_FOLDER_ID`: подтверждённая папка для клиентских копий.
+- Настройте выбранный способ Google-авторизации по `config.py`.
+- `SHEETS_API_BASE_URL`: доступный таблицам HTTPS-адрес backend.
+- Тестовый клиент отключён; старые тестовые ключи на сервер не переносить.
 
-### 2. Configure environment
-
-```bash
-cp .env.example .env
-```
-
-Fill in `.env`:
-| Variable | Description |
-|---|---|
-| `DB_*` | PostgreSQL (same DB as telegramBot) |
-| `FERNET_KEY` | **Must match** telegramBot's FERNET_KEY |
-| `BOT_TOKEN` | Same Telegram bot token |
-| `API_KEY` | Shared secret between bot and this service |
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | Path to service account JSON |
-| `MASTER_TEMPLATE_SPREADSHEET_ID` | Set after step 4 |
-
-### 3. Set up Google Cloud
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project → Enable **Google Sheets API** + **Google Drive API**
-3. Create a **Service Account** → download JSON key
-4. Save as `google_service_account.json` in this folder
-5. Copy the service account email (e.g. `wb@myproject.iam.gserviceaccount.com`)
-
-### 4. Create the master template (once)
+Для ПУСТОЙ базы из каталога `sheetsStatistic`:
 
 ```bash
-python -m scripts.create_master_template
+python -m scripts.init_empty_database
 ```
 
-Copy the printed `Spreadsheet ID` into `.env`:
-```
-MASTER_TEMPLATE_SPREADSHEET_ID=your_master_template_spreadsheet_id
-```
-
-### 5. Run database migrations
-
-The `telegramBot` already created the `users`, `subscriptions`, `payments` tables.
-This service adds `user_sheets` and `update_log`:
+Скрипт отказывается работать с непустой базой, создаёт актуальные backend-таблицы
+и отмечает применённую схему Alembic. Затем из каталога `telegramBot` создайте
+таблицы бота до запуска сервисов:
 
 ```bash
-# Option A: Auto-create (on startup, no migration history)
-python main.py    # creates tables automatically
-
-# Option B: Alembic (recommended for production)
-alembic revision --autogenerate -m "add user_sheets and update_log"
-alembic upgrade head
+python -c "import asyncio; from database.engine import create_tables; asyncio.run(create_tables())"
 ```
 
-### 6. Start the service
+Для последующих обновлений применяйте готовые миграции через `alembic upgrade head`.
+Не запускайте `alembic revision --autogenerate` как шаг деплоя.
+Старые подключения автоматически не переносятся в кабинеты; для старой БД нужен
+отдельный согласованный перенос. Локальная старая БД не удаляется.
 
-```bash
-python main.py
-# or
-uvicorn main:app --host 0.0.0.0 --port 8000
-```
+После настройки запускайте `python main.py` в каталогах backend и бота.
+Backend должен работать постоянно для продолжения загрузки. Запускайте один
+процесс backend с планировщиком (не несколько uvicorn workers): отмена фоновых
+задач при смене ключа выполняется в этом процессе.
 
----
+## API кабинетов
 
-## Wildberries API Endpoints Used
+Все перечисленные методы требуют межсервисный `X-API-Key`.
 
-| Sheet | WB API Endpoint | Base URL |
-|---|---|---|
-| `Воронка продаж` | `POST /api/v1/nm-report/detail` | seller-analytics-api.wildberries.ru |
-| `Продажи` | `GET /api/v1/supplier/sales` | statistics-api.wildberries.ru |
-| `РК Стата` | `POST /adv/v2/fullstats` | advert-api.wildberries.ru |
-| `РК Зоны показов` | `GET /adv/v2/auto/stat` | advert-api.wildberries.ru |
-| `ТурбоМинимум` | Same as Зоны (placementType 1/2/3) | advert-api.wildberries.ru |
+- `POST /api/v1/sheets/create`: `user_id`, `cabinet_name`, зашифрованный ключ,
+  `key_received_at`; при замене также `cabinet_id`.
+- `GET /api/v1/sheets/cabinets/{telegram_id}`: список кабинетов владельца.
+- `GET /api/v1/sheets/status/{telegram_id}?cabinet_id=...`: состояние и доступная ссылка.
+- `GET /api/v1/sheets/operator-status/{telegram_id}?cabinet_id=...`: диагностика.
+- `POST /api/v1/sheets/trigger-update`: `user_id` и `cabinet_id`.
+- `POST /api/v1/sheets/delete-account`: удаление всех кабинетов владельца.
 
-**Required WB API token permissions:**
-- Statistics (Статистика) — read-only ✓
-- Analytics (Аналитика) — read-only ✓
-- Advertising (Реклама) — read-only ✓
+Без выбора кабинета старые одиночные методы работают только при одном подключении;
+при нескольких возвращают 409 вместо выбора случайной таблицы.
+Apps Script использует отдельный ключ, ограниченный конкретной таблицей.
 
----
+## Проверки
 
-## Scheduling Logic
+Основной набор: `python -m pytest sheetsStatistic/tests -q` из корня с
+`PYTHONPATH=sheetsStatistic`. В старом наборе остаются ошибки изоляции финансовых
+DB-тестов; они не означают успешную проверку финансовой интеграции.
 
-Each user's update time = `00:00 UTC + (telegram_id % 1440) minutes`
-
-This spreads users evenly across 24 hours:
-- User with telegram_id=5000001 → offset=1 min → 00:01 UTC
-- User with telegram_id=5001000 → offset=1000 min → 16:40 UTC
-- User with telegram_id=5001441 → offset=1 min → 00:01 UTC (same as first, sequential)
-
----
-
-## API Endpoints
-
-| Method | Path | Auth | Description |
-|---|---|---|---|
-| `GET` | `/health` | None | Health check |
-| `POST` | `/api/v1/sheets/create` | X-API-Key | Create sheet for new user |
-| `GET` | `/api/v1/sheets/status/{id}` | X-API-Key | Get sheet status |
-| `GET` | `/api/v1/sheets/operator-status/{id}` | X-API-Key | Extended onboarding/backfill diagnostics |
-| `POST` | `/api/v1/sheets/trigger-update` | X-API-Key | Manual update trigger |
-
-Interactive docs (debug mode): http://localhost:8000/docs
-
----
-
-## Project Structure
-
-```
-sheetsStatistic/
-├── main.py                          # FastAPI app, startup, scheduler
-├── config.py                        # pydantic-settings
-├── requirements.txt
-├── alembic.ini
-│
-├── api/
-│   ├── deps.py                      # X-API-Key auth
-│   └── endpoints/
-│       ├── health.py
-│       └── sheets.py                # create, status, trigger-update
-│
-├── database/
-│   ├── models.py                    # UserSheet, UpdateLog
-│   ├── engine.py
-│   └── session.py
-│
-├── services/
-│   ├── wildberries/
-│   │   ├── client.py                # Async WB HTTP client (retry/backoff)
-│   │   ├── funnel.py                # Воронка продаж fetcher
-│   │   ├── sales.py                 # Продажи fetcher
-│   │   ├── advertising.py           # РК Стата + Зоны fetcher
-│   │   └── schemas.py               # Pydantic models for WB responses
-│   │
-│   ├── sheets/
-│   │   ├── auth.py                  # Google service account auth
-│   │   ├── template_builder.py      # Build all 21 sheets + formulas
-│   │   ├── writer.py                # Write raw data to sheet ranges
-│   │   └── drive.py                 # Drive: copy, share
-│   │
-│   ├── ai/
-│   │   └── gigachat_service.py      # PLACEHOLDER (not implemented yet)
-│   │
-│   ├── scheduler.py                 # APScheduler setup
-│   └── telegram_notifier.py         # Send daily notifications
-│
-├── tasks/
-│   └── update_job.py                # Per-user update job
-│
-├── scripts/
-│   └── create_master_template.py    # Run once to build template
-│
-└── utils/
-    ├── encryption.py                # Fernet (same key as telegramBot)
-    └── date_utils.py
-```
-
----
-
-## GigaChat AI (Future)
-
-The `services/ai/gigachat_service.py` file is a stub.
-When GigaChat is integrated it will:
-- Analyse DRR, CTR, CPM trends
-- Suggest pricing changes based on SPP dynamics
-- Recommend stock replenishment
-- Write recommendations to a new "AI Аналитика" sheet tab
-- Include a brief AI summary in the daily Telegram notification
+Новые сценарии запускайте ОТДЕЛЬНО от старых тестовых заглушек:
+`tests/test_cabinet_flow.py` с `PYTHONPATH=sheetsStatistic`,
+`tests/test_bot_cabinets.py` с `PYTHONPATH=telegramBot`.
+Команда: `python -m unittest discover -s tests -p <имя_файла> -v`.
+Для DB-сценариев нужен `CABINET_TEST_DB_URL` отдельной локальной тестовой PostgreSQL.
+Тесты создают и удаляют только свои случайные схемы; WB, Drive и Telegram заменены
+заглушками. Реальную Google/WB-интеграцию необходимо проверить перед запуском.

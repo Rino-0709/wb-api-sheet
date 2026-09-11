@@ -17,7 +17,6 @@ from database.models import (
     ClientSpreadsheet,
     ClientStatus,
     ClientSyncProgress,
-    SecretType,
     SyncJobStatus,
     SyncJobType,
     UserSheet,
@@ -40,7 +39,7 @@ from services.storage.paid_storage_db import PaidStorageDbService
 from services.storage.paid_storage_sync import resolve_telegram_id_by_spreadsheet
 from services.storage.sale_events_sync import sync_sale_events_period_to_db
 from services.storage.warehouses_sync import save_warehouse_snapshot_rows
-from services.telegram_notifier import send_telegram_message
+from services.cabinet_notifier import send_cabinet_message
 from services.wildberries.client import WBRetryLaterError
 from services.wildberries.rate_limits import FinanceRateLimitBlocked
 from services.wildberries.paid_storage import PaidStorageService
@@ -159,40 +158,43 @@ async def run_backfill_tick() -> None:
         return
 
     logger.info(f"backfill_tick: processing {len(clients)} backfilling client(s)")
-    await asyncio.gather(*(run_client_backfill_tick(telegram_id) for telegram_id in clients))
+    await asyncio.gather(*(run_client_backfill_tick(cabinet_id) for cabinet_id in clients))
 
 
-async def run_client_backfill_tick(telegram_id: int) -> None:
+async def run_client_backfill_tick(cabinet_id: int) -> None:
     from services.client_tasks import track_client_task
 
-    async with track_client_task(telegram_id):
-        await _run_tracked_client_backfill_tick(telegram_id)
+    from services.client_tasks import is_client_paused
+    if is_client_paused(cabinet_id):
+        return
+    async with track_client_task(cabinet_id):
+        await _run_tracked_client_backfill_tick(cabinet_id)
 
 
-async def _run_tracked_client_backfill_tick(telegram_id: int) -> None:
-    lock = _CLIENT_TICK_LOCKS.setdefault(telegram_id, asyncio.Lock())
+async def _run_tracked_client_backfill_tick(cabinet_id: int) -> None:
+    lock = _CLIENT_TICK_LOCKS.setdefault(cabinet_id, asyncio.Lock())
     if lock.locked():
         logger.info(
-            f"backfill_tick: skipping duplicate concurrent tick for telegram_id={telegram_id}"
+            f"backfill_tick: skipping duplicate concurrent tick for cabinet_id={cabinet_id}"
         )
         return
 
     async with lock:
-        await _run_client_backfill_tick_locked(telegram_id)
+        await _run_client_backfill_tick_locked(cabinet_id)
 
 
-async def _run_client_backfill_tick_locked(telegram_id: int) -> None:
-    state = await _load_client_state(telegram_id)
+async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
+    state = await _load_client_state(cabinet_id)
     if state is None:
         return
 
     client_id, spreadsheet_id, wb_api_key = state
     is_backfilling = await _client_is_backfilling(client_id)
-    if not is_backfilling and await _is_in_nightly_cutoff(telegram_id):
+    if not is_backfilling and await _is_in_nightly_cutoff(cabinet_id):
         return
     if await _has_running_primary_sync_job(client_id):
         logger.info(
-            f"backfill_tick: skipping telegram_id={telegram_id} because a primary sync job is running"
+            f"backfill_tick: skipping cabinet_id={cabinet_id} because a primary sync job is running"
         )
         return
     date_from, date_to = _target_period()
@@ -236,7 +238,7 @@ async def _run_client_backfill_tick_locked(telegram_id: int) -> None:
         return
 
     logger.info(
-        f"backfill_tick: telegram_id={telegram_id} due streams="
+        f"backfill_tick: cabinet_id={cabinet_id} due streams="
         + ", ".join(spec.key for spec in due_specs)
     )
 
@@ -252,9 +254,9 @@ async def _run_client_backfill_tick_locked(telegram_id: int) -> None:
                 date_to,
             )
         except PermissionError as exc:
-            await _mark_key_update_required(client_id, telegram_id, str(exc))
+            await _mark_key_update_required(client_id, cabinet_id, str(exc))
             logger.warning(
-                f"backfill_tick: auth failure for telegram_id={telegram_id}: {exc}"
+                f"backfill_tick: auth failure for cabinet_id={cabinet_id}: {exc}"
             )
             return
         results.append(result)
@@ -273,16 +275,18 @@ async def _load_backfilling_clients() -> list[int]:
     async with get_session() as session:
         result = await session.execute(
             select(
-                ClientAccount.legacy_telegram_id,
+                UserSheet.id,
                 ClientAccount.status,
                 ClientSyncProgress.checkpoint_json,
             )
+            .select_from(ClientAccount)
             .join(ClientSpreadsheet, ClientSpreadsheet.client_id == ClientAccount.id)
+            .join(UserSheet, UserSheet.client_id == ClientAccount.id)
             .outerjoin(ClientSyncProgress, ClientSyncProgress.client_id == ClientAccount.id)
             .where(
                 ClientAccount.is_active == True,
                 ClientAccount.status.in_((ClientStatus.BACKFILLING, ClientStatus.ACTIVE)),
-                ClientAccount.legacy_telegram_id.is_not(None),
+                UserSheet.is_active == True,
                 ClientSpreadsheet.spreadsheet_id.is_not(None),
                 (
                     (ClientAccount.status == ClientStatus.BACKFILLING)
@@ -291,14 +295,14 @@ async def _load_backfilling_clients() -> list[int]:
             )
         )
         clients: set[int] = set()
-        for telegram_id, status, checkpoint_json in result.all():
-            if telegram_id is None:
+        for cabinet_id, status, checkpoint_json in result.all():
+            if cabinet_id is None:
                 continue
             if status == ClientStatus.BACKFILLING:
-                clients.add(int(telegram_id))
+                clients.add(int(cabinet_id))
                 continue
             if _checkpoint_status(checkpoint_json) not in {"", "done"}:
-                clients.add(int(telegram_id))
+                clients.add(int(cabinet_id))
         return sorted(clients)
 
 
@@ -312,21 +316,21 @@ async def _client_is_backfilling(client_id: int) -> bool:
     return status == ClientStatus.BACKFILLING
 
 
-async def _is_in_nightly_cutoff(telegram_id: int) -> bool:
+async def _is_in_nightly_cutoff(cabinet_id: int) -> bool:
     stop_seconds = _nightly_stop_before_next_seconds()
     if stop_seconds <= 0:
         return False
     async with get_session() as session:
         offset = (
             await session.execute(
-                select(UserSheet.update_offset_minutes).where(UserSheet.telegram_id == telegram_id)
+                select(UserSheet.update_offset_minutes).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one_or_none()
     seconds_left = _seconds_until_next_nightly(int(offset or 0))
     if seconds_left > stop_seconds:
         return False
     logger.info(
-        f"backfill_tick: pausing telegram_id={telegram_id}; "
+        f"backfill_tick: pausing cabinet_id={cabinet_id}; "
         f"next nightly update is in {seconds_left / 60:.1f} min"
     )
     return True
@@ -381,19 +385,19 @@ async def prepare_client_background_streams(
         )
 
 
-async def _load_client_state(telegram_id: int) -> tuple[int, str, str] | None:
+async def _load_client_state(cabinet_id: int) -> tuple[int, str, str] | None:
     async with get_session() as session:
         client = (
             await session.execute(
-                select(ClientAccount).where(ClientAccount.legacy_telegram_id == telegram_id)
+                select(ClientAccount).join(UserSheet, UserSheet.client_id == ClientAccount.id).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one_or_none()
         user_sheet = (
             await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+                select(UserSheet).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one_or_none()
-        if client is None or user_sheet is None or not user_sheet.spreadsheet_id or not user_sheet.wb_api_key_encrypted:
+        if client is None or user_sheet is None or not user_sheet.is_active or not client.is_active or not user_sheet.spreadsheet_id or not user_sheet.wb_api_key_encrypted:
             return None
         return client.id, user_sheet.spreadsheet_id, decrypt_key(user_sheet.wb_api_key_encrypted)
 
@@ -1271,7 +1275,7 @@ async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api
         logger.success(f"backfill_tick: client_id={client_id} completed all streams for {spreadsheet_id}")
 
 
-async def _mark_key_update_required(client_id: int, telegram_id: int, error: str) -> None:
+async def _mark_key_update_required(client_id: int, cabinet_id: int, error: str) -> None:
     async with get_session() as session:
         client = await session.get(ClientAccount, client_id)
         if client is not None:
@@ -1302,8 +1306,8 @@ async def _mark_key_update_required(client_id: int, telegram_id: int, error: str
             initial_job.finished_at = _utc_now()
             initial_job.error_message = error[:4000]
 
-    await send_telegram_message(
-        chat_id=telegram_id,
+    await send_cabinet_message(
+        cabinet_id=cabinet_id,
         text=(
             "🔑 <b>Проблема с API-ключом Wildberries</b>\n\n"
             "Во время догрузки данных ключ перестал проходить проверку.\n"

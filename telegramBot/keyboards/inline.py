@@ -11,9 +11,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from config import settings
 
-TABLE_ENABLE_GUIDE_URL = "https://telegra.ph/Kak-vklyuchit-tablicu-Prime-Seller-06-15"
-
-
 def main_menu_kb() -> InlineKeyboardMarkup:
     """Main menu shown after /start."""
     builder = InlineKeyboardBuilder()
@@ -23,10 +20,11 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         )
     builder.row(
         InlineKeyboardButton(
-            text="📊 Моя таблица" if not settings.is_free_mode else "📊 Открыть или создать таблицу",
+            text="📊 Моя таблица" if not settings.is_free_mode else "📊 Мои кабинеты",
             callback_data="my_sheet",
         ),
     )
+    builder.row(InlineKeyboardButton(text="Добавить кабинет", callback_data="add_cabinet"))
     builder.row(
         InlineKeyboardButton(text="❓ Как это работает", callback_data="how_it_works"),
     )
@@ -68,7 +66,7 @@ def payment_kb(confirmation_url: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def sheet_kb(sheet_url: str, *, allow_change_key: bool = True) -> InlineKeyboardMarkup:
+def sheet_kb(sheet_url: str, *, allow_change_key: bool = True, cabinet_id: int | None = None) -> InlineKeyboardMarkup:
     """Buttons to open the sheet and stay inside the inline menu flow."""
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -78,12 +76,12 @@ def sheet_kb(sheet_url: str, *, allow_change_key: bool = True) -> InlineKeyboard
         builder.row(
             InlineKeyboardButton(
                 text="📖 Как включить таблицу",
-                url=TABLE_ENABLE_GUIDE_URL,
+                callback_data="table_enable_guide",
             ),
         )
     if allow_change_key:
         builder.row(
-            InlineKeyboardButton(text="🔑 Сменить API-ключ", callback_data="change_wb_key"),
+            InlineKeyboardButton(text="🔑 Сменить API-ключ", callback_data=f"cabinet_key:{cabinet_id}" if cabinet_id else "change_wb_key"),
         )
     builder.row(
         InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),

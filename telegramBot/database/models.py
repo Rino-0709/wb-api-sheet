@@ -526,3 +526,17 @@ class ClientPayment(Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+
+class CabinetNotification(Base):
+    __tablename__ = "cabinet_notification"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cabinet_id: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cabinet_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    sheet_url: Mapped[str] = mapped_column(Text, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)

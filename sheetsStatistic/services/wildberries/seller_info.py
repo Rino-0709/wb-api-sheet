@@ -37,6 +37,25 @@ class SellerInfoService:
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key
 
+    async def verify_sid(self) -> str:
+        """Verify identity through WB; never fall back to stale profile data."""
+        lock = _SELLER_INFO_LOCKS.setdefault(self._api_key, asyncio.Lock())
+        async with lock:
+            cached = self._get_cached()
+            if cached is None:
+                if self._recent_attempt():
+                    raise RuntimeError("WB identity check is rate limited; retry later")
+                self._write_last_attempt()
+                cached = await self._fetch_remote()
+                if not str(cached.get("sid") or "").strip():
+                    raise ValueError("WB did not return seller identity")
+                _SELLER_INFO_CACHE[self._api_key] = (time.time(), cached)
+                self._write_disk_cache(cached)
+            sid = str(cached.get("sid") or "").strip()
+            if not sid:
+                raise ValueError("WB did not return seller identity")
+            return sid
+
     async def fetch(self) -> dict:
         cached = self._get_cached()
         if cached is not None:

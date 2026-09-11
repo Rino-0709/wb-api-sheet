@@ -46,6 +46,7 @@ class BackendService:
             "wb_api_key_encrypted": encrypted_wb_key,
             "platform_username": platform_username,
             "display_name": display_name,
+            "cabinet_name": display_name or f"Кабинет {telegram_id}",
         }
         async with self._session.post(f"{self._base_url}/api/v1/sheets/create", json=payload) as resp:
             text = await resp.text()
@@ -54,10 +55,10 @@ class BackendService:
             data = await resp.json()
             return BackendResult(True, "ok", sheet_url=data.get("sheet_url"))
 
-    async def trigger_update(self, *, telegram_id: int) -> BackendResult:
+    async def trigger_update(self, *, telegram_id: int, client_id: int | None = None) -> BackendResult:
         if self._session is None:
             raise RuntimeError("BackendService not started")
-        async with self._session.post(f"{self._base_url}/api/v1/admin/trigger/{telegram_id}") as resp:
+        async with self._session.post(f"{self._base_url}/api/v1/admin/trigger/{telegram_id}", params={"client_id": client_id} if client_id is not None else {}) as resp:
             text = await resp.text()
             if resp.status != 200:
                 return BackendResult(False, f"{resp.status}: {text[:300]}")

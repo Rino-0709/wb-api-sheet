@@ -3,7 +3,7 @@ Sheet management endpoints called by the Telegram bot.
 
 POST /api/v1/sheets/create
   → Copy template, share, persist to DB, schedule job, trigger first fill.
-  → Called by bot after user pays and sends their WB key.
+  → Called by the free bot after the seller names a cabinet and sends its key.
 
 POST /api/v1/sheets/deactivate
   → Mark user inactive, remove scheduled job.
@@ -19,6 +19,7 @@ GET /api/v1/sheets/status/{telegram_id}
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
 from typing import Any, Awaitable, Callable, Optional
@@ -26,14 +27,15 @@ from typing import Any, Awaitable, Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, select, update, text
 
 from api.deps import build_sheet_api_key, verify_api_key, verify_sheet_api_key
 from config import settings
 from database.models import (
-    AdminEvent,
     Base,
     ClientAccount,
+    ClientPlatform,
+    CabinetNotification,
     ClientSecret,
     ClientSyncJob,
     ClientSyncProgress,
@@ -49,6 +51,7 @@ from database.models import (
     SyncJobStatus,
     SyncJobType,
     UpdateLog,
+    UpdateStatus,
     UserSheet,
     SupplierOrderRaw,
     SupplierSaleRaw,
@@ -61,17 +64,15 @@ from services.sheets.drive import DriveService
 from services.sheets.master_builder import MasterSheetBuilder
 from services.sheets.service_config import SpreadsheetServiceConfigService
 from services.sheets.sheet_tabs import apply_prototype_tab_layout
-from services.storage.manual_inputs_db import ManualInputsDbService
 from services.storage.warehouses_db import WarehousesDbService
 from services.backfill_coordinator import run_client_backfill_tick
-from services.client_tasks import cancel_client_tasks
-from tasks.update_job import _has_any_cached_client_data, run_update_for_user
-from utils.date_utils import msk_yesterday, utc_now
+from services.client_tasks import cancel_client_tasks, pause_client_tasks
+from tasks.update_job import run_update_for_user
+from services.wildberries.seller_info import SellerInfoService
+from utils.encryption import decrypt_key
+from utils.date_utils import utc_now
 
 router = APIRouter(prefix="/api/v1/sheets", tags=["Sheets"])
-_SHAREABLE_SHEET_STATUSES = {"running", "backfilling", "ready", "key_update_required"}
-_FUNNEL_SHARE_READY_STREAM = "backfill_funnel"
-_FUNNEL_SHARE_READY_DAYS = 30
 _RNP_SKU_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _RNP_STORE_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
 _RNP_CLUSTER_REFRESH_TASKS: dict[str, asyncio.Task[None]] = {}
@@ -157,60 +158,6 @@ def _clean_title_part(value: str | None) -> str:
     return " ".join(str(value or "").split()).strip()
 
 
-def _client_spreadsheet_title(
-    *,
-    telegram_id: int,
-    platform_username: str | None,
-    display_name: str | None,
-) -> str:
-    username = _clean_title_part(platform_username) or str(telegram_id)
-    display = _clean_title_part(display_name)
-    suffix = f" - {display}" if display else ""
-    return f"Prime Seller WB StatisticRNP— {username}{suffix}"[:240]
-
-
-def _funnel_share_ready_period() -> tuple[date, date]:
-    date_to = msk_yesterday()
-    return date_to - timedelta(days=_FUNNEL_SHARE_READY_DAYS - 1), date_to
-
-
-async def _is_funnel_share_ready(
-    session,
-    *,
-    client_id: int | None,
-    spreadsheet_id: str | None,
-) -> bool:
-    if not client_id or not spreadsheet_id:
-        return False
-
-    date_from, date_to = _funnel_share_ready_period()
-    progress = (
-        await session.execute(
-            select(ClientSyncProgress).where(
-                ClientSyncProgress.client_id == client_id,
-                ClientSyncProgress.stream_key == _FUNNEL_SHARE_READY_STREAM,
-            )
-        )
-    ).scalar_one_or_none()
-    if progress is not None:
-        checkpoint = dict(progress.checkpoint_json or {})
-        if str(checkpoint.get("status") or "") == "done":
-            return True
-
-    # Compatibility fallback for already onboarded clients that may not have
-    # resumable backfill checkpoints from older code versions.
-    distinct_days = (
-        await session.execute(
-            select(func.count(func.distinct(FunnelDaily.report_date))).where(
-                FunnelDaily.spreadsheet_id == spreadsheet_id,
-                FunnelDaily.report_date >= date_from,
-                FunnelDaily.report_date <= date_to,
-            )
-        )
-    ).scalar_one()
-    return int(distinct_days or 0) >= _FUNNEL_SHARE_READY_DAYS
-
-
 async def _is_sheet_share_ready(
     session,
     *,
@@ -218,18 +165,10 @@ async def _is_sheet_share_ready(
     client_sheet: ClientSpreadsheet | None,
     user_sheet: UserSheet | None,
 ) -> bool:
-    if (
-        user_sheet is None
-        or client is None
-        or client_sheet is None
-        or client_sheet.status not in _SHAREABLE_SHEET_STATUSES
-    ):
+    if user_sheet is None or not user_sheet.spreadsheet_id or not user_sheet.link_available_at:
         return False
-    return await _is_funnel_share_ready(
-        session,
-        client_id=client.id,
-        spreadsheet_id=user_sheet.spreadsheet_id,
-    )
+    return utc_now() >= user_sheet.link_available_at
+
 
 
 async def _load_sheet_ids(
@@ -269,15 +208,24 @@ class CreateSheetRequest(BaseModel):
     wb_api_key_encrypted: str               # Fernet-encrypted key from bot
     platform_username: str | None = None
     display_name: str | None = None
+    cabinet_name: str = Field(default="", max_length=100)
+    cabinet_id: int | None = Field(default=None, gt=0)
+    key_received_at: datetime | None = None
 
 
 class CreateSheetResponse(BaseModel):
+    cabinet_id: int
+    cabinet_name: str
+    link_available_at: datetime
     sheet_url: str
     spreadsheet_id: str
     existing_sheet: bool = False
 
 
 class SheetStatusResponse(BaseModel):
+    cabinet_id: int | None = None
+    cabinet_name: str | None = None
+    link_available_at: datetime | None = None
     telegram_id: int
     sheet_url: Optional[str]
     spreadsheet_id: Optional[str]
@@ -337,6 +285,7 @@ class OperatorSheetStatusResponse(BaseModel):
 
 
 class TriggerUpdateRequest(BaseModel):
+    cabinet_id: int | None = None
     user_id: int
 
 
@@ -346,6 +295,7 @@ class TriggerUpdateResponse(BaseModel):
 
 
 class DeactivateRequest(BaseModel):
+    cabinet_id: int | None = None
     user_id: int
 
 
@@ -477,205 +427,184 @@ class ManualInputLoadResponse(BaseModel):
 )
 async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
     """
-    Called by the Telegram bot after payment + WB key received.
-
-    1. Ensure the master template exists.
-    2. Copy template → new user spreadsheet.
-    3. Make it publicly viewable (anyone with link).
-    4. Persist UserSheet record in DB.
-    5. Schedule the staggered daily update job.
-    6. Trigger an immediate first-time data load (async, non-blocking).
-    7. Return the sheet URL.
+    Provision a named cabinet, or rotate a selected cabinet's verified WB key.
+    The persisted eight-hour deadline controls both menu access and bot delivery.
     """
     telegram_id = body.user_id
+    received_at = body.key_received_at or utc_now()
+    if received_at.tzinfo is None:
+        raise HTTPException(400, "key_received_at must contain a timezone")
+    received_at = min(received_at, utc_now())
+    template_id = _template_spreadsheet_id()
+    if not template_id:
+        raise HTTPException(503, "Client starter template is not configured")
     runtime = ClientRuntimeService()
-    logger.info(f"create_sheet request for telegram_id={telegram_id}")
-
-    # ── Validate client starter template exists ─────────────────────────────
-    template_spreadsheet_id = _template_spreadsheet_id()
-    if not template_spreadsheet_id:
-        logger.error("CLIENT_STARTER_SPREADSHEET_ID is not set in config!")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=(
-                "Client starter template not configured. "
-                "Set CLIENT_STARTER_SPREADSHEET_ID in the server config."
-            ),
-        )
-
-    # ── Check if user already has a sheet ────────────────────────────────────
-    async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        existing: Optional[UserSheet] = result.scalar_one_or_none()
-        client = await runtime.ensure_telegram_client(
-            session,
-            telegram_id=telegram_id,
-            platform_username=body.platform_username,
-            display_name=body.display_name,
-            is_active=True,
-        )
-        await runtime.upsert_client_secret(
-            session,
-            client_id=client.id,
-            secret_type=SecretType.WB_API_KEY,
-            encrypted_value=body.wb_api_key_encrypted,
-        )
-
-        if existing and existing.spreadsheet_id:
-            has_cached_data = await _has_any_cached_client_data(existing.spreadsheet_id)
-            resume_backfill = client.status in {ClientStatus.BACKFILLING, ClientStatus.FAILED} and has_cached_data
-
-            # Update encrypted key (user might have changed it)
+    # Serialize creation/replacement/deletion for the owner across API processes.
+    async with AsyncExitStack() as mutations, get_session() as session:
+        await _lock_owner(session, telegram_id)
+        existing = None
+        if body.cabinet_id is not None:
+            existing = await _owned_cabinet(session, telegram_id, body.cabinet_id)
+        try:
+            seller_sid = await SellerInfoService(decrypt_key(body.wb_api_key_encrypted)).verify_sid()
+        except Exception:
+            logger.warning("Seller identity verification failed for owner={}", telegram_id)
+            raise HTTPException(400, "Не удалось проверить кабинет WB. Проверьте ключ и права; при ограничении WB повторите позже.") from None
+        if existing is not None and existing.seller_sid != seller_sid:
+            raise HTTPException(409, "Этот ключ принадлежит другому кабинету WB. Старый ключ не изменён.")
+        if existing is None:
+            existing = (await session.execute(
+                select(UserSheet).where(UserSheet.telegram_id == telegram_id, UserSheet.seller_sid == seller_sid)
+            )).scalar_one_or_none()
+            if existing is not None:
+                # A retried add must not silently rotate an existing cabinet's key.
+                return _created_response(existing, existing_sheet=True)
+        if existing is not None:
+            await mutations.enter_async_context(pause_client_tasks(existing.id))
+            client = await runtime.ensure_cabinet_client(session, cabinet_id=existing.id)
+            await session.execute(
+                update(ClientSyncJob).where(
+                    ClientSyncJob.client_id == client.id,
+                    ClientSyncJob.status == SyncJobStatus.RUNNING,
+                ).values(status=SyncJobStatus.CANCELED, finished_at=utc_now(), error_message="Key replaced")
+            )
+            await session.execute(
+                update(UpdateLog).where(
+                    UpdateLog.user_sheet_id == existing.id,
+                    UpdateLog.status == UpdateStatus.RUNNING,
+                ).values(status=UpdateStatus.FAILED, finished_at=utc_now(), error_message="Key replaced")
+            )
             existing.wb_api_key_encrypted = body.wb_api_key_encrypted
             existing.is_active = True
-            client.status = (
-                ClientStatus.BACKFILLING
-                if resume_backfill or not has_cached_data
-                else ClientStatus.ACTIVE
+            # Resume existing checkpoints, including their WB rate-limit deadlines.
+            from services.backfill_coordinator import _required_streams
+            progress = (await session.execute(
+                select(ClientSyncProgress).where(ClientSyncProgress.client_id == client.id)
+            )).scalars().all()
+            done = {p.stream_key for p in progress if (p.checkpoint_json or {}).get("status") == "done"}
+            client.status = ClientStatus.ACTIVE if set(_required_streams()) <= done else ClientStatus.BACKFILLING
+            await runtime.upsert_client_secret(
+                session, client_id=client.id, secret_type=SecretType.WB_API_KEY,
+                encrypted_value=body.wb_api_key_encrypted,
             )
             await runtime.upsert_client_spreadsheet(
-                session,
-                client_id=client.id,
-                spreadsheet_id=existing.spreadsheet_id,
-                spreadsheet_url=existing.spreadsheet_url,
-                starter_spreadsheet_id=template_spreadsheet_id,
-                status=(
-                    "backfilling"
-                    if resume_backfill
-                    else ("provisioning" if not has_cached_data else "ready")
-                ),
-                apps_script_configured=None,
+                session, client_id=client.id, spreadsheet_id=existing.spreadsheet_id,
+                spreadsheet_url=existing.spreadsheet_url, starter_spreadsheet_id=template_id,
+                status="ready" if client.status == ClientStatus.ACTIVE else "backfilling", apps_script_configured=None,
             )
-            logger.info(
-                "Updated WB key for existing user "
-                f"{telegram_id} (has_cached_data={has_cached_data}, "
-                f"resume_backfill={resume_backfill})"
-            )
-            if settings.sheets_api_base_url:
-                await SpreadsheetServiceConfigService().ensure_config(
-                    spreadsheet_id=existing.spreadsheet_id,
-                    api_base_url=settings.sheets_api_base_url,
-                    api_key=build_sheet_api_key(existing.spreadsheet_id),
-                    telegram_id=telegram_id,
-                )
-            await add_user_job(telegram_id)
-            if client.status == ClientStatus.BACKFILLING:
-                asyncio.create_task(run_client_backfill_tick(telegram_id))
-            else:
-                asyncio.create_task(run_update_for_user(telegram_id))
-            client_sheet = (
-                await session.execute(
-                    select(ClientSpreadsheet).where(ClientSpreadsheet.client_id == client.id)
-                )
-            ).scalar_one_or_none()
-            share_ready = await _is_sheet_share_ready(
-                session,
-                client=client,
-                client_sheet=client_sheet,
-                user_sheet=existing,
-            )
-            return CreateSheetResponse(
-                sheet_url=(existing.spreadsheet_url or "") if share_ready else "",
-                spreadsheet_id=existing.spreadsheet_id,
-                existing_sheet=True,
-            )
-
-    # ── Copy master template ──────────────────────────────────────────────────
-    drive = DriveService()
-    try:
-        spreadsheet_id = await drive.copy_template(
-            template_spreadsheet_id=template_spreadsheet_id,
-            new_title=_client_spreadsheet_title(
-                telegram_id=telegram_id,
-                platform_username=body.platform_username,
-                display_name=body.display_name,
-            ),
-        )
-        await drive.prepare_client_copy(spreadsheet_id)
-        builder = MasterSheetBuilder()
-        await apply_prototype_tab_layout(builder._svc, spreadsheet_id)
-        sheet_url = await drive.make_public_view(spreadsheet_id)
-        if settings.sheets_api_base_url:
-            await SpreadsheetServiceConfigService().ensure_config(
-                spreadsheet_id=spreadsheet_id,
-                api_base_url=settings.sheets_api_base_url,
-                api_key=build_sheet_api_key(spreadsheet_id),
-                telegram_id=telegram_id,
-            )
-    except Exception as exc:
-        logger.error(f"Failed to copy template for user {telegram_id}: {exc}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create Google Sheet: {exc}",
-        )
-
-    # ── Save to DB ────────────────────────────────────────────────────────────
-    async with get_session() as session:
-        client = await runtime.ensure_telegram_client(
-            session,
-            telegram_id=telegram_id,
-            platform_username=body.platform_username,
-            display_name=body.display_name,
-            is_active=True,
-        )
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        existing: Optional[UserSheet] = result.scalar_one_or_none()
-        user_sheet = UserSheet(
-            telegram_id=telegram_id,
-            spreadsheet_id=spreadsheet_id,
-            spreadsheet_url=sheet_url,
-            wb_api_key_encrypted=body.wb_api_key_encrypted,
-            is_active=True,
-            update_offset_minutes=telegram_id % 1440,
-        )
-        if existing is None:
-            session.add(user_sheet)
+            cabinet = existing
         else:
-            user_sheet = existing
-            user_sheet.spreadsheet_id = spreadsheet_id
-            user_sheet.spreadsheet_url = sheet_url
-            user_sheet.wb_api_key_encrypted = body.wb_api_key_encrypted
-            user_sheet.is_active = True
-            user_sheet.update_offset_minutes = telegram_id % 1440
-        client.status = ClientStatus.BACKFILLING
-        await runtime.upsert_client_secret(
-            session,
-            client_id=client.id,
-            secret_type=SecretType.WB_API_KEY,
-            encrypted_value=body.wb_api_key_encrypted,
-        )
-        await runtime.upsert_client_spreadsheet(
-            session,
-            client_id=client.id,
-            spreadsheet_id=spreadsheet_id,
-            spreadsheet_url=sheet_url,
-            starter_spreadsheet_id=template_spreadsheet_id,
-            status="provisioning",
-            apps_script_configured=False,
+            name = _clean_title_part(body.cabinet_name)
+            if not name:
+                raise HTTPException(400, "Введите название кабинета")
+            worker = await runtime.ensure_worker(session)
+            client = ClientAccount(
+                platform=ClientPlatform.TELEGRAM,
+                platform_user_id=f"cabinet:{telegram_id}:{seller_sid}",
+                legacy_telegram_id=telegram_id,
+                display_name=name, platform_username=body.platform_username,
+                worker_id=worker.id, status=ClientStatus.BACKFILLING, is_active=True,
             )
-        await runtime.create_sync_job(
-            session,
-            client_id=client.id,
-            worker_id=client.worker_id,
-            job_type=SyncJobType.INITIAL_BACKFILL,
-            status=SyncJobStatus.QUEUED,
-        )
+            session.add(client)
+            await session.flush()
+            cabinet = UserSheet(
+                telegram_id=telegram_id, cabinet_name=name, seller_sid=seller_sid,
+                client_id=client.id, link_available_at=received_at + timedelta(hours=8),
+                wb_api_key_encrypted=body.wb_api_key_encrypted, is_active=True,
+                update_offset_minutes=0,
+            )
+            session.add(cabinet)
+            await session.flush()
+            drive = DriveService()
+            # Persist the ID as soon as it is available in this transaction.
+            # If later provisioning fails, do not return a link to a partial workbook.
+            spreadsheet_id = None
+            try:
+                spreadsheet_id = await drive.copy_template(
+                    template_spreadsheet_id=template_id,
+                    new_title=f"Prime Seller WB StatisticRNP - {name}",
+                )
+                await drive.prepare_client_copy(spreadsheet_id)
+                builder = MasterSheetBuilder()
+                await apply_prototype_tab_layout(builder._svc, spreadsheet_id)
+                sheet_url = await drive.make_public_view(spreadsheet_id)
+                if settings.sheets_api_base_url:
+                    await SpreadsheetServiceConfigService().ensure_config(
+                        spreadsheet_id=spreadsheet_id, api_base_url=settings.sheets_api_base_url,
+                        api_key=build_sheet_api_key(spreadsheet_id), telegram_id=telegram_id,
+                    )
+            except Exception:
+                logger.exception("Cabinet provisioning failed cabinet_id={}", cabinet.id)
+                if spreadsheet_id:
+                    try:
+                        await drive.delete_file(spreadsheet_id)
+                    except Exception:
+                        logger.error("Orphaned provisioning file requires cleanup: {}", spreadsheet_id)
+                raise HTTPException(502, "Не удалось подготовить таблицу. Попробуйте позже.") from None
+            cabinet.spreadsheet_id = spreadsheet_id
+            cabinet.spreadsheet_url = sheet_url
+            await runtime.upsert_client_secret(
+                session, client_id=client.id, secret_type=SecretType.WB_API_KEY,
+                encrypted_value=body.wb_api_key_encrypted,
+            )
+            await runtime.upsert_client_spreadsheet(
+                session, client_id=client.id, spreadsheet_id=spreadsheet_id,
+                spreadsheet_url=sheet_url, starter_spreadsheet_id=template_id,
+                status="provisioning", apps_script_configured=False,
+            )
+            await runtime.create_sync_job(
+                session, client_id=client.id, worker_id=client.worker_id,
+                job_type=SyncJobType.INITIAL_BACKFILL, status=SyncJobStatus.QUEUED,
+            )
+            session.add(CabinetNotification(
+                cabinet_id=cabinet.id, user_id=telegram_id, cabinet_name=name,
+                sheet_url=sheet_url, due_at=cabinet.link_available_at,
+            ))
+        response = _created_response(cabinet, existing_sheet=existing is not None)
+        cabinet_id = cabinet.id
+    # Jobs must see committed credentials and checkpoints.
+    await add_user_job(cabinet_id)
+    asyncio.create_task(run_client_backfill_tick(cabinet_id))
+    return response
 
-    logger.info(f"UserSheet created for telegram_id={telegram_id}: {spreadsheet_id}")
 
-    # ── Schedule daily update ─────────────────────────────────────────────────
-    await add_user_job(telegram_id)
+async def _lock_owner(session, telegram_id: int) -> None:
+    await session.execute(text("SELECT pg_advisory_xact_lock(:owner)"), {"owner": telegram_id})
 
-    # ── Trigger immediate first-time backfill (fire-and-forget) ──────────────
-    asyncio.create_task(run_client_backfill_tick(telegram_id))
-    logger.info(f"Triggered immediate first-time backfill for {telegram_id}")
 
+async def _owned_cabinet(session, telegram_id: int, cabinet_id: int | None):
+    stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+    if cabinet_id is not None:
+        stmt = stmt.where(UserSheet.id == cabinet_id)
+    cabinets = list((await session.execute(stmt)).scalars().all())
+    if not cabinets:
+        raise HTTPException(404, "Кабинет не найден")
+    if len(cabinets) != 1:
+        raise HTTPException(409, "Выберите кабинет")
+    return cabinets[0]
+
+
+def _created_response(cabinet, *, existing_sheet: bool):
+    available = cabinet.link_available_at and utc_now() >= cabinet.link_available_at
     return CreateSheetResponse(
-        sheet_url=sheet_url,
-        spreadsheet_id=spreadsheet_id,
+        cabinet_id=cabinet.id, cabinet_name=cabinet.cabinet_name,
+        link_available_at=cabinet.link_available_at,
+        sheet_url=(cabinet.spreadsheet_url or "") if available else "",
+        spreadsheet_id=cabinet.spreadsheet_id or "", existing_sheet=existing_sheet,
     )
+
+
+@router.get("/cabinets/{telegram_id}", dependencies=[Depends(verify_api_key)])
+async def list_cabinets(telegram_id: int):
+    async with get_session() as session:
+        cabinets = (await session.execute(
+            select(UserSheet).where(UserSheet.telegram_id == telegram_id).order_by(UserSheet.id)
+        )).scalars().all()
+        return {"items": [
+            {"cabinet_id": c.id, "cabinet_name": c.cabinet_name,
+             "link_available_at": c.link_available_at, "is_active": c.is_active}
+            for c in cabinets
+        ]}
 
 
 @router.post(
@@ -725,28 +654,12 @@ async def configure_apps_script(body: ConfigureAppsScriptRequest) -> ConfigureAp
     dependencies=[Depends(verify_api_key)],
     summary="Get sheet status for a user",
 )
-async def get_sheet_status(telegram_id: int) -> SheetStatusResponse:
+async def get_sheet_status(telegram_id: int, cabinet_id: int | None = None) -> SheetStatusResponse:
     """Return current sheet URL and last update info for a user."""
     async with get_session() as session:
         runtime = ClientRuntimeService()
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        user_sheet: Optional[UserSheet] = result.scalar_one_or_none()
-
-        if user_sheet is None:
-            return SheetStatusResponse(
-                telegram_id=telegram_id,
-                sheet_url=None,
-                spreadsheet_id=None,
-                last_update=None,
-                last_status=None,
-                sheet_runtime_status=None,
-                share_ready=False,
-                is_active=False,
-                apps_script_configured=False,
-            )
-
-        client = await runtime.get_client_by_telegram(session, telegram_id)
+        user_sheet = await _owned_cabinet(session, telegram_id, cabinet_id)
+        client = await runtime.get_client_by_cabinet(session, user_sheet.id)
         client_sheet: Optional[ClientSpreadsheet] = None
         if client is not None:
             client_sheet = (
@@ -773,6 +686,9 @@ async def get_sheet_status(telegram_id: int) -> SheetStatusResponse:
         )
 
         return SheetStatusResponse(
+            cabinet_id=user_sheet.id,
+            cabinet_name=user_sheet.cabinet_name,
+            link_available_at=user_sheet.link_available_at,
             telegram_id=telegram_id,
             sheet_url=user_sheet.spreadsheet_url if share_ready else None,
             spreadsheet_id=user_sheet.spreadsheet_id,
@@ -833,12 +749,10 @@ async def _load_dataset_counts(
     dependencies=[Depends(verify_api_key)],
     summary="Extended operator status for onboarding/backfill diagnostics",
 )
-async def get_operator_sheet_status(telegram_id: int) -> OperatorSheetStatusResponse:
+async def get_operator_sheet_status(telegram_id: int, cabinet_id: int | None = None) -> OperatorSheetStatusResponse:
     async with get_session() as session:
         runtime = ClientRuntimeService()
-        user_sheet = (
-            await session.execute(select(UserSheet).where(UserSheet.telegram_id == telegram_id))
-        ).scalar_one_or_none()
+        user_sheet = await _owned_cabinet(session, telegram_id, cabinet_id)
         if user_sheet is None:
             return OperatorSheetStatusResponse(
                 telegram_id=telegram_id,
@@ -846,7 +760,7 @@ async def get_operator_sheet_status(telegram_id: int) -> OperatorSheetStatusResp
                 is_active=False,
             )
 
-        client = await runtime.get_client_by_telegram(session, telegram_id)
+        client = await runtime.get_client_by_cabinet(session, user_sheet.id)
         client_sheet: ClientSpreadsheet | None = None
         if client is not None:
             client_sheet = (
@@ -975,9 +889,7 @@ async def trigger_update(body: TriggerUpdateRequest) -> TriggerUpdateResponse:
     telegram_id = body.user_id
 
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        user_sheet: Optional[UserSheet] = result.scalar_one_or_none()
+        user_sheet = await _owned_cabinet(session, telegram_id, body.cabinet_id)
 
     if user_sheet is None:
         raise HTTPException(
@@ -985,7 +897,7 @@ async def trigger_update(body: TriggerUpdateRequest) -> TriggerUpdateResponse:
             detail=f"User {telegram_id} not found",
         )
 
-    asyncio.create_task(run_update_for_user(telegram_id))
+    asyncio.create_task(run_update_for_user(user_sheet.id))
     return TriggerUpdateResponse(
         accepted=True,
         message=f"Update job started for user {telegram_id}",
@@ -1010,9 +922,7 @@ async def deactivate_user(body: DeactivateRequest) -> DeactivateResponse:
     runtime = ClientRuntimeService()
 
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        user_sheet: Optional[UserSheet] = result.scalar_one_or_none()
+        user_sheet = await _owned_cabinet(session, telegram_id, body.cabinet_id)
 
         if user_sheet is None:
             raise HTTPException(
@@ -1027,14 +937,14 @@ async def deactivate_user(body: DeactivateRequest) -> DeactivateResponse:
             )
 
         user_sheet.is_active = False
-        client = await runtime.get_client_by_telegram(session, telegram_id)
+        client = await runtime.get_client_by_cabinet(session, user_sheet.id)
         if client is not None:
             client.is_active = False
             client.status = ClientStatus.PAUSED_NONPAYMENT
             if client.spreadsheets:
                 client.spreadsheets[0].status = "paused"
 
-    remove_user_job(telegram_id)
+    remove_user_job(user_sheet.id)
     logger.info(f"Deactivated user {telegram_id} and removed scheduled job")
 
     return DeactivateResponse(
@@ -1091,111 +1001,50 @@ def _spreadsheet_data_tables():
 )
 async def delete_account(body: DeleteAccountRequest) -> DeleteAccountResponse:
     if body.service_mode != "free_rnp":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This deletion flow is restricted to the free RNP service",
-        )
+        raise HTTPException(400, "This deletion flow is restricted to the free RNP service")
+    async with get_session() as guard:
+        await _lock_owner(guard, body.user_id)
+        cabinets = list((await guard.execute(
+            select(UserSheet).where(UserSheet.telegram_id == body.user_id)
+        )).scalars().all())
+        for cabinet in cabinets:
+            await _delete_cabinet(cabinet.id, body.user_id)
+    return DeleteAccountResponse(
+        deleted=True, spreadsheet_deleted=bool(cabinets),
+        message="All cabinets and their data were deleted",
+    )
 
-    telegram_id = body.user_id
-    runtime = ClientRuntimeService()
-    remove_user_job(telegram_id)
 
-    # Revoke credentials first. Any concurrent or cached Apps Script request
-    # is rejected before we start deleting rows and the Drive file.
+async def _delete_cabinet(cabinet_id: int, telegram_id: int) -> None:
+    remove_user_job(cabinet_id)
     async with get_session() as session:
-        user_sheet = (
-            await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-            )
-        ).scalar_one_or_none()
-        client = await runtime.get_client_by_telegram(session, telegram_id)
-
-        spreadsheet_id = user_sheet.spreadsheet_id if user_sheet else None
-        client_id = client.id if client else None
-
-        if user_sheet is not None:
-            user_sheet.is_active = False
-            user_sheet.wb_api_key_encrypted = None
-
-        if client is not None:
-            await session.execute(
-                delete(ClientSecret).where(ClientSecret.client_id == client.id)
-            )
-            await session.execute(
-                update(ClientSyncJob)
-                .where(
-                    ClientSyncJob.client_id == client.id,
-                    ClientSyncJob.status.in_(
-                        (
-                            SyncJobStatus.QUEUED,
-                            SyncJobStatus.RUNNING,
-                            SyncJobStatus.RATE_LIMITED,
-                        )
-                    ),
-                )
-                .values(
-                    status=SyncJobStatus.CANCELED,
-                    finished_at=utc_now(),
-                    error_message="Account deleted by user",
-                )
-            )
-
-    canceled_tasks = await cancel_client_tasks(telegram_id)
+        cabinet = await _owned_cabinet(session, telegram_id, cabinet_id)
+        cabinet.is_active = False
+        cabinet.wb_api_key_encrypted = None
+        client_id = cabinet.client_id
+        spreadsheet_id = cabinet.spreadsheet_id
+        if client_id:
+            await session.execute(update(ClientAccount).where(ClientAccount.id == client_id).values(is_active=False))
+            await session.execute(delete(ClientSecret).where(ClientSecret.client_id == client_id))
+        await session.execute(delete(CabinetNotification).where(CabinetNotification.cabinet_id == cabinet_id))
+    await cancel_client_tasks(cabinet_id)
     if spreadsheet_id:
-        canceled_tasks += await _cancel_spreadsheet_refresh_tasks(spreadsheet_id)
-
-    spreadsheet_deleted = False
-    if spreadsheet_id:
+        await _cancel_spreadsheet_refresh_tasks(spreadsheet_id)
         try:
             await DriveService().delete_file(spreadsheet_id)
-            spreadsheet_deleted = True
         except Exception as exc:
-            response_status = getattr(getattr(exc, "resp", None), "status", None)
-            if response_status == 404:
-                spreadsheet_deleted = True
-            else:
-                logger.exception(
-                    f"Could not delete spreadsheet {spreadsheet_id} "
-                    f"for telegram_id={telegram_id}"
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=(
-                        "Updates and credentials were disabled, but the Google "
-                        "spreadsheet could not be deleted. Retry the operation."
-                    ),
-                ) from exc
-
+            if getattr(getattr(exc, "resp", None), "status", None) != 404:
+                raise HTTPException(502, "Updates disabled, but Drive deletion failed. Retry deletion.") from None
     async with get_session() as session:
         if spreadsheet_id:
             for table in _spreadsheet_data_tables():
-                await session.execute(
-                    delete(table).where(table.c.spreadsheet_id == spreadsheet_id)
-                )
-
-        if client_id is not None:
-            await session.execute(
-                delete(AdminEvent).where(
-                    or_(
-                        AdminEvent.client_id == client_id,
-                        AdminEvent.platform_user_id == str(telegram_id),
-                    )
-                )
-            )
-
-        await session.execute(
-            delete(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        )
-
-    logger.info(
-        f"Deleted free RNP account telegram_id={telegram_id}; "
-        f"spreadsheet_deleted={spreadsheet_deleted}; canceled_tasks={canceled_tasks}"
-    )
-    return DeleteAccountResponse(
-        deleted=True,
-        spreadsheet_deleted=spreadsheet_deleted,
-        message=f"Account {telegram_id} and its data were permanently deleted",
-    )
+                await session.execute(delete(table).where(table.c.spreadsheet_id == spreadsheet_id))
+        await session.execute(delete(UpdateLog).where(UpdateLog.user_sheet_id == cabinet_id))
+        await session.execute(delete(UserSheet).where(UserSheet.id == cabinet_id))
+        if client_id:
+            client = await session.get(ClientAccount, client_id)
+            if client is not None:
+                await session.delete(client)
 
 
 async def refresh_rnp_sku_sheet_for_spreadsheet(

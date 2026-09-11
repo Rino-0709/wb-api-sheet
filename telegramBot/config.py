@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     # ── Telegram ──────────────────────────────────────────────────────────────
     bot_token: SecretStr
-    bot_mode: Literal["paid", "free_rnp"] = "paid"
+    bot_mode: Literal["paid", "free_rnp"] = "free_rnp"
     support_username: str = "your_support"          # e.g. "wb_support_bot"
     webhook_host: Optional[str] = None              # e.g. "https://yourdomain.com"
     webhook_path: str = "/webhook/telegram"

@@ -10,7 +10,6 @@ FSM state: KeyInputStates.waiting_for_key
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from html import escape
 
 from aiogram import F, Router
@@ -21,12 +20,9 @@ from aiogram.types import Message, ReplyKeyboardRemove
 from loguru import logger
 
 from config import settings
-from database.models import User
-from database.session import get_session
 from keyboards.inline import main_menu_kb, sheet_kb
 from keyboards.reply import cancel_kb
 from services.backend_service import BackendService
-from services.delayed_notifications import schedule_sheet_ready_notification
 from utils.encryption import encrypt_key
 from utils.validators import is_valid_wb_api_key
 
@@ -35,29 +31,37 @@ _backend = BackendService()
 
 
 class KeyInputStates(StatesGroup):
+    waiting_for_name = State()
     waiting_for_key = State()
 
 
 def wb_key_prompt_text(*, replacing: bool = False) -> str:
-    if replacing:
-        return (
-            "🔑 <b>Отправьте новый Statistics API-ключ Wildberries</b>\n\n"
-            "Мы заменим старый ключ, таблицу не удалим, а обновления продолжатся с новыми данными.\n\n"
-            "⚠️ Используйте ключ <b>только со статистикой</b> (read-only).\n\n"
-            "Для отмены нажмите кнопку ниже."
-        )
-    return (
-        "Теперь отправьте ваш <b>Statistics API-ключ Wildberries</b>.\n\n"
-        "⚠️ <b>Важно:</b> используйте ключ <b>только со статистикой</b> "
-        "(read-only). Это защищает ваш магазин от несанкционированного доступа.\n\n"
-        "Для отмены нажмите кнопку ниже."
-        if settings.is_free_mode else
-        "✅ <b>Оплата подтверждена!</b>\n\n"
-        "Теперь отправьте ваш <b>Statistics API-ключ Wildberries</b>.\n\n"
-        "⚠️ <b>Важно:</b> используйте ключ <b>только со статистикой</b> "
-        "(read-only). Это защищает ваш магазин от несанкционированного доступа.\n\n"
+    prefix = (
+        "Отправьте новый ключ <b>того же кабинета WB</b>. Ключ другого продавца не будет сохранён.\n\n"
+        if replacing else "Отправьте API-ключ Wildberries для этого кабинета.\n\n"
+    )
+    return prefix + (
+        "Используйте ключ с доступом только на чтение к категориям, нужным для отчётов: "
+        "Статистика, Аналитика, Продвижение, Контент, Вопросы и отзывы, Финансы.\n"
+        "Без нужных прав соответствующие данные не загрузятся.\n\n"
         "Для отмены нажмите кнопку ниже."
     )
+
+
+@router.message(StateFilter(KeyInputStates.waiting_for_name), F.text == "❌ Отмена")
+async def cancel_name_input(message: Message, state: FSMContext):
+    await cancel_key_input(message, state)
+
+
+@router.message(StateFilter(KeyInputStates.waiting_for_name), F.text)
+async def handle_cabinet_name(message: Message, state: FSMContext):
+    name = " ".join(message.text.split())
+    if not name or len(name) > 100:
+        await message.answer("Введите название от 1 до 100 символов.", reply_markup=cancel_kb())
+        return
+    await state.update_data(cabinet_name=name, cabinet_id=None)
+    await state.set_state(KeyInputStates.waiting_for_key)
+    await message.answer(wb_key_prompt_text(), reply_markup=cancel_kb(), parse_mode="HTML")
 
 
 # ── Entry point: trigger from payment handler ─────────────────────────────────
@@ -90,6 +94,11 @@ async def handle_wb_key(
         await state.clear()
         return
 
+    data = await state.get_data()
+    if not data.get("cabinet_name") and not data.get("cabinet_id"):
+        await state.set_state(KeyInputStates.waiting_for_name)
+        await message.answer("Сначала введите название кабинета.", reply_markup=cancel_kb())
+        return
     raw_key: str = message.text.strip()  # type: ignore[union-attr]
     user_id: int = message.from_user.id  # type: ignore[union-attr]
     tg_user = message.from_user
@@ -129,8 +138,10 @@ async def handle_wb_key(
 
     await message.answer(
         (
-            "⏳ Ключ получен! Создаём вашу аналитическую таблицу…\n"
-            "(Ссылку пришлём после загрузки воронки продаж за 30 дней)"
+            "Проверяем новый ключ выбранного кабинета. Текущая таблица будет сохранена."
+            if data.get("cabinet_id") else
+            "Ключ получен. Проверяем кабинет и создаём таблицу.\n"
+            "Ссылку пришлём через 8 часов после отправки ключа."
         ),
         reply_markup=ReplyKeyboardRemove(),
     )
@@ -141,6 +152,9 @@ async def handle_wb_key(
         encrypted_wb_key=encrypted,
         platform_username=tg_user.username,
         display_name=display_name,
+        cabinet_name=data.get("cabinet_name") or "",
+        cabinet_id=data.get("cabinet_id"),
+        key_received_at=message.date.isoformat(),
     )
 
     if not result.success:
@@ -157,8 +171,8 @@ async def handle_wb_key(
         else:
             user_error = escape(raw_error)
         await message.answer(
-            "❌ <b>Не удалось создать таблицу.</b>\n\n"
-            f"Причина: {user_error}\n\n"
+            ("<b>Не удалось обновить ключ.</b>\n\n" if data.get("cabinet_id") else "<b>Не удалось создать таблицу.</b>\n\n")
+            + f"Причина: {user_error}\n\n"
             "Пожалуйста, обратитесь в поддержку или попробуйте снова позже.",
             reply_markup=main_menu_kb(),
             parse_mode="HTML",
@@ -166,47 +180,20 @@ async def handle_wb_key(
         await state.clear()
         return
 
-    # ── 4. Persist encrypted key + sheet URL ──────────────────────────────────
-    async with get_session() as session:
-        user: User | None = await session.get(User, user_id)
-        if user:
-            user.wb_api_key_encrypted = encrypted
-            if result.sheet_url:
-                user.sheet_url = result.sheet_url
-
-    logger.info(f"Sheet provisioning started for user_id={user_id}")
-
     await state.clear()
-    if settings.is_free_mode and result.existing_sheet and result.sheet_url:
-        await message.answer(
-            (
-                "✅ <b>Ключ обновлён</b>\n\n"
-                "Мы сохранили вашу текущую таблицу и запустили обновление с новым ключом.\n"
-                "Если догрузка была остановлена, она продолжится автоматически."
-            ),
-            reply_markup=sheet_kb(result.sheet_url or ""),
-            parse_mode="HTML",
+    name = escape(result.cabinet_name or data.get("cabinet_name") or "")
+    if data.get("cabinet_id"):
+        text = f"<b>{name}</b>\nКлюч обновлён. Таблица сохранена; срок выдачи ссылки не изменился."
+    elif result.existing_sheet:
+        text = f"<b>{name}</b>\nЭтот кабинет уже подключён. Повторная таблица не создана, ключ не изменён."
+    else:
+        text = (
+            f"<b>{name}</b>\nКабинет добавлен. Ссылку пришлём через 8 часов после отправки ключа.\n"
+            "Данные продолжат догружаться автоматически."
         )
-        return
-
-    if settings.is_free_mode:
-        await schedule_sheet_ready_notification(
-            user_id=user_id,
-            sheet_url=result.sheet_url or "",
-            due_at=datetime.now(timezone.utc) + timedelta(hours=8),
-        )
-
     await message.answer(
-        (
-            "⏳ <b>Таблица создаётся</b>\n\n"
-            "Ссылку пришлём автоматически через 8 часов с момента отправки ключа.\n\n"
-            "После этого таблица будет догружаться автоматически и пересобираться примерно раз в час."
-            if settings.is_free_mode else
-            "🎉 <b>Ваша аналитическая таблица готова!</b>\n\n"
-            "Данные обновляются каждый день автоматически.\n"
-            "Уже сегодня вы увидите AI-рекомендации по вашему магазину. 📊"
-        ),
-        reply_markup=main_menu_kb() if settings.is_free_mode else sheet_kb(result.sheet_url or ""),
+        text,
+        reply_markup=sheet_kb(result.sheet_url, cabinet_id=result.cabinet_id) if result.sheet_url else main_menu_kb(),
         parse_mode="HTML",
     )
 

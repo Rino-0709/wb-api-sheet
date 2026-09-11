@@ -340,8 +340,8 @@ async def cb_retry(callback: CallbackQuery, backend_service: BackendService) -> 
         return
 
     await callback.answer("⏳ Отправляю запрос воркеру…")
-    res = await backend_service.trigger_update(telegram_id=int(client.legacy_telegram_id))
-    if res.ok:
+    res = await backend_service.trigger_update(telegram_id=int(client.legacy_telegram_id), client_id=client.id)
+    if res.success:
         msg = f"✅ Retry запрошен для {_client_label(client)}: {escape(res.message)}"
     else:
         msg = f"❌ Retry не удался: {escape(res.message)}"

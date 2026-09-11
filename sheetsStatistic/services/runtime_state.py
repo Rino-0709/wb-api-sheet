@@ -18,6 +18,7 @@ from database.models import (
     SyncJobStatus,
     SyncJobType,
     WorkerNode,
+    UserSheet,
 )
 
 
@@ -63,7 +64,7 @@ class ClientRuntimeService:
         display_name: str | None = None,
         is_active: bool = True,
     ) -> ClientAccount:
-        stmt = select(ClientAccount).where(ClientAccount.legacy_telegram_id == telegram_id)
+        stmt = select(ClientAccount).where(ClientAccount.platform == ClientPlatform.TELEGRAM, ClientAccount.platform_user_id == str(telegram_id))
         client = (await session.execute(stmt)).scalar_one_or_none()
 
         if client is None:
@@ -94,6 +95,17 @@ class ClientRuntimeService:
             client.assigned_at = datetime.now(timezone.utc)
 
         await self.refresh_worker_counters(session)
+        return client
+
+    async def get_client_by_cabinet(self, session, cabinet_id: int):
+        stmt = select(ClientAccount).join(UserSheet, UserSheet.client_id == ClientAccount.id).where(UserSheet.id == cabinet_id)
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def ensure_cabinet_client(self, session, *, cabinet_id: int, is_active: bool = True):
+        client = await self.get_client_by_cabinet(session, cabinet_id)
+        if client is None:
+            raise ValueError("Cabinet runtime is not configured")
+        client.is_active = is_active
         return client
 
     async def upsert_client_secret(
@@ -235,7 +247,7 @@ class ClientRuntimeService:
         session: AsyncSession,
         telegram_id: int,
     ) -> ClientAccount | None:
-        stmt = select(ClientAccount).where(ClientAccount.legacy_telegram_id == telegram_id)
+        stmt = select(ClientAccount).where(ClientAccount.platform == ClientPlatform.TELEGRAM, ClientAccount.platform_user_id == str(telegram_id))
         return (await session.execute(stmt)).scalar_one_or_none()
 
     async def refresh_worker_counters(self, session: AsyncSession) -> None:

@@ -25,7 +25,7 @@ async def ensure_telegram_client(
     username: str | None = None,
     display_name: str | None = None,
 ) -> ClientAccount:
-    stmt = select(ClientAccount).where(ClientAccount.legacy_telegram_id == telegram_id)
+    stmt = select(ClientAccount).where(ClientAccount.platform == ClientPlatform.TELEGRAM, ClientAccount.platform_user_id == str(telegram_id))
     client = (await session.execute(stmt)).scalar_one_or_none()
 
     if client is None:

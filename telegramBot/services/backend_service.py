@@ -9,6 +9,7 @@ All requests carry an ``X-API-Key`` header for simple authentication.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Optional
 
@@ -23,12 +24,18 @@ class SheetCreationResult:
     success: bool
     sheet_url: Optional[str] = None
     existing_sheet: bool = False
+    cabinet_id: int | None = None
+    cabinet_name: str | None = None
+    link_available_at: str | None = None
     error: Optional[str] = None
 
 
 @dataclass
 class SheetStatusResult:
     success: bool
+    cabinet_id: int | None = None
+    cabinet_name: str | None = None
+    link_available_at: str | None = None
     sheet_url: Optional[str] = None
     spreadsheet_id: Optional[str] = None
     sheet_runtime_status: Optional[str] = None
@@ -84,6 +91,9 @@ class BackendService:
         *,
         platform_username: str | None = None,
         display_name: str | None = None,
+        cabinet_name: str = "",
+        cabinet_id: int | None = None,
+        key_received_at: str | None = None,
     ) -> SheetCreationResult:
         """
         Send the encrypted WB API key to the backend and get back a sheet URL.
@@ -102,6 +112,9 @@ class BackendService:
             "wb_api_key_encrypted": encrypted_wb_key,
             "platform_username": platform_username,
             "display_name": display_name,
+            "cabinet_name": cabinet_name,
+            "cabinet_id": cabinet_id,
+            "key_received_at": key_received_at,
         }
 
         logger.info(f"Sending create_sheet request to backend for user_id={user_id}")
@@ -110,6 +123,7 @@ class BackendService:
             async with self._session.post(
                 f"{self._base_url}/api/v1/sheets/create",
                 json=payload,
+                timeout=aiohttp.ClientTimeout(total=180),
             ) as resp:
                 if resp.status == 200:
                     data: dict = await resp.json()
@@ -121,6 +135,9 @@ class BackendService:
                         success=True,
                         sheet_url=sheet_url,
                         existing_sheet=bool(data.get("existing_sheet")),
+                        cabinet_id=data.get("cabinet_id"),
+                        cabinet_name=data.get("cabinet_name"),
+                        link_available_at=data.get("link_available_at"),
                     )
                 else:
                     text = await resp.text()
@@ -131,17 +148,18 @@ class BackendService:
                         success=False,
                         error=f"Backend returned {resp.status}: {text[:200]}",
                     )
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             logger.error(f"Network error calling backend for user_id={user_id}: {exc}")
             return SheetCreationResult(success=False, error=str(exc))
 
-    async def get_sheet_status(self, user_id: int) -> SheetStatusResult:
+    async def get_sheet_status(self, user_id: int, cabinet_id: int | None = None) -> SheetStatusResult:
         if self._session is None:
             await self.start()
 
         try:
             async with self._session.get(
                 f"{self._base_url}/api/v1/sheets/status/{user_id}",
+                params={"cabinet_id": cabinet_id} if cabinet_id is not None else {},
             ) as resp:
                 if resp.status == 200:
                     data: dict = await resp.json()
@@ -149,6 +167,9 @@ class BackendService:
                         success=True,
                         sheet_url=data.get("sheet_url"),
                         spreadsheet_id=data.get("spreadsheet_id"),
+                        cabinet_id=data.get("cabinet_id"),
+                        cabinet_name=data.get("cabinet_name"),
+                        link_available_at=data.get("link_available_at"),
                         sheet_runtime_status=data.get("sheet_runtime_status"),
                         share_ready=bool(data.get("share_ready")),
                         is_active=bool(data.get("is_active")),
@@ -163,9 +184,20 @@ class BackendService:
                     success=False,
                     error=f"Backend returned {resp.status}: {text[:200]}",
                 )
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             logger.error(f"Network error calling backend status for user_id={user_id}: {exc}")
             return SheetStatusResult(success=False, error=str(exc))
+
+    async def list_cabinets(self, user_id: int) -> list[dict] | None:
+        if self._session is None:
+            await self.start()
+        try:
+            async with self._session.get(f"{self._base_url}/api/v1/sheets/cabinets/{user_id}") as resp:
+                if resp.status != 200:
+                    return None
+                return (await resp.json()).get("items", [])
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
 
     async def delete_account(self, user_id: int) -> AccountDeletionResult:
         """Permanently remove a free-service account and its data."""
@@ -193,7 +225,7 @@ class BackendService:
                     success=False,
                     error=f"Backend returned {resp.status}: {text[:200]}",
                 )
-        except aiohttp.ClientError as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             logger.error(
                 f"Network error deleting account for user_id={user_id}: {exc}"
             )

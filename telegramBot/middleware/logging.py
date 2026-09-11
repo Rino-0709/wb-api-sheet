@@ -32,7 +32,7 @@ class LoggingMiddleware(BaseMiddleware):
         update_type = "unknown"
         if update:
             if update.message:
-                update_type = f"message({update.message.text[:30]!r})" if update.message.text else "message(no_text)"
+                update_type = "message(text)" if update.message.text else "message(no_text)"
             elif update.callback_query:
                 update_type = f"callback({update.callback_query.data!r})"
             elif update.pre_checkout_query:

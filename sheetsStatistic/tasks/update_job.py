@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 from loguru import logger
 from sqlalchemy import select
@@ -37,7 +37,7 @@ from services.backfill_coordinator import (
     prepare_client_background_streams,
     run_client_backfill_tick,
 )
-from services.client_tasks import track_client_task
+from services.client_tasks import track_client_task, is_client_paused
 from services.runtime_state import ClientRuntimeService
 from services.sheets.master_builder import MasterSheetBuilder
 from services.sheets.google_api_queue import (
@@ -51,7 +51,7 @@ from services.storage.funnel_sync import sync_funnel_period_to_db
 from services.storage.order_events_sync import sync_order_events_period_to_db
 from services.storage.sale_events_sync import sync_sale_events_period_to_db
 from services.storage.warehouses_sync import sync_warehouse_snapshot_to_db
-from services.telegram_notifier import send_telegram_message
+from services.cabinet_notifier import send_cabinet_message
 from services.wildberries.client import WBRetryLaterError
 from services.wildberries.orders import OrdersService
 from services.wildberries.sales import SalesService
@@ -73,20 +73,22 @@ def _nightly_background_period(target_date: date) -> tuple[date, date]:
     return target_date - timedelta(days=29), target_date
 
 
-async def run_data_collection_for_user(telegram_id: int) -> None:
+async def run_data_collection_for_user(cabinet_id: int) -> None:
     """Start/continue the WB data collection phase for one active client."""
-    async with track_client_task(telegram_id):
-        await _run_data_collection_for_user(telegram_id)
+    if is_client_paused(cabinet_id):
+        return
+    async with track_client_task(cabinet_id):
+        await _run_data_collection_for_user(cabinet_id)
 
 
-async def _run_data_collection_for_user(telegram_id: int) -> None:
-    logger.info(f"=== Starting nightly data collection for telegram_id={telegram_id} ===")
+async def _run_data_collection_for_user(cabinet_id: int) -> None:
+    logger.info(f"=== Starting nightly data collection for cabinet_id={cabinet_id} ===")
     runtime = ClientRuntimeService()
 
     async with get_session() as session:
         user_sheet = (
             await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+                select(UserSheet).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one_or_none()
 
@@ -97,13 +99,13 @@ async def _run_data_collection_for_user(telegram_id: int) -> None:
             or not user_sheet.wb_api_key_encrypted
         ):
             logger.info(
-                f"Nightly data collection skipped for telegram_id={telegram_id}: no active sheet/key"
+                f"Nightly data collection skipped for cabinet_id={cabinet_id}: no active sheet/key"
             )
             return
 
-        client = await runtime.ensure_telegram_client(
+        client = await runtime.ensure_cabinet_client(
             session,
-            telegram_id=telegram_id,
+            cabinet_id=cabinet_id,
             is_active=True,
         )
         await runtime.upsert_client_secret(
@@ -130,8 +132,8 @@ async def _run_data_collection_for_user(telegram_id: int) -> None:
         date_from=date_from,
         date_to=date_to,
     )
-    await run_client_backfill_tick(telegram_id)
-    logger.info(f"=== Nightly data collection queued for telegram_id={telegram_id} ===")
+    await run_client_backfill_tick(cabinet_id)
+    logger.info(f"=== Nightly data collection queued for cabinet_id={cabinet_id} ===")
 
 
 async def run_data_collection_for_test_client() -> None:
@@ -141,14 +143,16 @@ async def run_data_collection_for_test_client() -> None:
     logger.info("Test client data collection is not client-runtime backed; skipping background streams")
 
 
-async def run_update_for_user(telegram_id: int) -> None:
+async def run_update_for_user(cabinet_id: int) -> None:
     """Entry point for one user update. Never lets scheduler crash."""
-    async with track_client_task(telegram_id):
-        await _run_update_for_user(telegram_id)
+    if is_client_paused(cabinet_id):
+        return
+    async with track_client_task(cabinet_id):
+        await _run_update_for_user(cabinet_id)
 
 
-async def _run_update_for_user(telegram_id: int) -> None:
-    logger.info(f"=== Starting update for telegram_id={telegram_id} ===")
+async def _run_update_for_user(cabinet_id: int) -> None:
+    logger.info(f"=== Starting update for cabinet_id={cabinet_id} ===")
 
     log_id: Optional[int] = None
 
@@ -156,24 +160,24 @@ async def _run_update_for_user(telegram_id: int) -> None:
         async with get_session() as session:
             user_sheet = (
                 await session.execute(
-                    select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+                    select(UserSheet).where(UserSheet.id == cabinet_id)
                 )
             ).scalar_one_or_none()
 
             if user_sheet is None:
-                logger.warning(f"UserSheet not found for telegram_id={telegram_id}")
+                logger.warning(f"UserSheet not found for cabinet_id={cabinet_id}")
                 return
 
             if not user_sheet.is_active:
-                logger.info(f"User {telegram_id} is inactive - skipping update")
+                logger.info(f"User {cabinet_id} is inactive - skipping update")
                 return
 
             if not user_sheet.spreadsheet_id:
-                logger.warning(f"User {telegram_id} has no spreadsheet_id - skipping")
+                logger.warning(f"User {cabinet_id} has no spreadsheet_id - skipping")
                 return
 
             if not user_sheet.wb_api_key_encrypted:
-                logger.warning(f"User {telegram_id} has no WB API key - skipping")
+                logger.warning(f"User {cabinet_id} has no WB API key - skipping")
                 return
 
             log = UpdateLog(
@@ -185,14 +189,14 @@ async def _run_update_for_user(telegram_id: int) -> None:
             await session.flush()
             log_id = log.id
 
-        await _do_update(telegram_id, log_id)
+        await _do_update(cabinet_id, log_id)
 
     except Exception as exc:
-        logger.exception(f"Unexpected error in update job for telegram_id={telegram_id}: {exc}")
+        logger.exception(f"Unexpected error in update job for cabinet_id={cabinet_id}: {exc}")
         if log_id:
             await _mark_log_failed(log_id, str(exc))
-        await send_telegram_message(
-            chat_id=telegram_id,
+        await send_cabinet_message(
+            cabinet_id=cabinet_id,
             text=(
                 "⚠️ <b>Ошибка обновления данных</b>\n\n"
                 "Произошла ошибка при обновлении вашей таблицы.\n"
@@ -278,19 +282,19 @@ async def _resolve_pending_target_dates(
     return pending or [fallback_target_date]
 
 
-async def _do_update(telegram_id: int, log_id: int) -> None:
+async def _do_update(cabinet_id: int, log_id: int) -> None:
     """Core update logic that updates both legacy and new runtime tables."""
     runtime = ClientRuntimeService()
 
     async with get_session() as session:
         user_sheet = (
             await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id)
+                select(UserSheet).where(UserSheet.id == cabinet_id)
             )
         ).scalar_one()
-        client = await runtime.ensure_telegram_client(
+        client = await runtime.ensure_cabinet_client(
             session,
-            telegram_id=telegram_id,
+            cabinet_id=cabinet_id,
             is_active=bool(user_sheet.is_active),
         )
         await runtime.upsert_client_secret(
@@ -306,14 +310,14 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         ).scalar_one_or_none()
         if existing_client_sheet and existing_client_sheet.status == "key_update_required":
             logger.info(
-                f"Skipping update for telegram_id={telegram_id}: waiting for a fresh WB API key"
+                f"Skipping update for cabinet_id={cabinet_id}: waiting for a fresh WB API key"
             )
             await _mark_log_skipped(log_id)
             return
-        existing_client = await runtime.get_client_by_telegram(session, telegram_id)
+        existing_client = await runtime.get_client_by_cabinet(session, cabinet_id)
         if existing_client and await _has_running_primary_sync_job(existing_client.id):
             logger.info(
-                f"Skipping update for telegram_id={telegram_id}: another primary sync job is already running"
+                f"Skipping update for cabinet_id={cabinet_id}: another primary sync job is already running"
             )
             await _mark_log_skipped(log_id)
             return
@@ -346,7 +350,7 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
     is_first_fill = not await _has_any_cached_client_data(spreadsheet_id)
     is_background_backfill = False
     async with get_session() as session:
-        existing_client = await runtime.get_client_by_telegram(session, telegram_id)
+        existing_client = await runtime.get_client_by_cabinet(session, cabinet_id)
         is_background_backfill = bool(
             existing_client
             and existing_client.status == ClientStatus.BACKFILLING
@@ -354,16 +358,16 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         )
         if is_background_backfill:
             logger.info(
-                f"Running nightly update for telegram_id={telegram_id} "
+                f"Running nightly update for cabinet_id={cabinet_id} "
                 "while historical backfill continues"
             )
     fallback_target_date = _nightly_target_date()
     job_type = SyncJobType.INITIAL_BACKFILL if is_first_fill else SyncJobType.NIGHTLY_UPDATE
 
     async with get_session() as session:
-        client = await runtime.ensure_telegram_client(
+        client = await runtime.ensure_cabinet_client(
             session,
-            telegram_id=telegram_id,
+            cabinet_id=cabinet_id,
             is_active=True,
         )
         pending_target_dates = (
@@ -394,9 +398,9 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
     try:
         google_api_before = get_spreadsheet_google_api_usage_snapshot(spreadsheet_id)
         if is_first_fill:
-            logger.info(f"Running progressive initial fill for telegram_id={telegram_id}")
+            logger.info(f"Running progressive initial fill for cabinet_id={cabinet_id}")
             target_date = await _run_initial_fill_progressive(
-                telegram_id=telegram_id,
+                cabinet_id=cabinet_id,
                 spreadsheet_id=spreadsheet_id,
                 wb_api_key=wb_api_key,
                 builder=builder,
@@ -404,8 +408,8 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         else:
             if len(pending_target_dates) > 1:
                 logger.info(
-                    "Catch-up nightly update for telegram_id={} over {} days: {} -> {}",
-                    telegram_id,
+                    "Catch-up nightly update for cabinet_id={} over {} days: {} -> {}",
+                    cabinet_id,
                     len(pending_target_dates),
                     fmt_date(pending_target_dates[0]),
                     fmt_date(pending_target_dates[-1]),
@@ -425,9 +429,9 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         google_api_after = get_spreadsheet_google_api_usage_snapshot(spreadsheet_id)
     except PermissionError as exc:
         await _mark_log_failed(log_id, str(exc))
-        await _mark_key_update_required(runtime, telegram_id, sync_job_id, str(exc), is_first_fill)
-        await send_telegram_message(
-            chat_id=telegram_id,
+        await _mark_key_update_required(runtime, cabinet_id, sync_job_id, str(exc), is_first_fill)
+        await send_cabinet_message(
+            cabinet_id=cabinet_id,
             text=(
                 "🔑 <b>Проблема с API-ключом Wildberries</b>\n\n"
                 "Ваш ключ не прошёл проверку. Возможные причины:\n"
@@ -440,7 +444,7 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         raise
     except Exception as exc:
         await _mark_log_failed(log_id, f"Daily update failed: {exc}")
-        await _mark_sync_failed(runtime, telegram_id, sync_job_id, str(exc), is_first_fill)
+        await _mark_sync_failed(runtime, cabinet_id, sync_job_id, str(exc), is_first_fill)
         raise
 
     summary = await _compute_summary_from_db(spreadsheet_id, target_date)
@@ -456,9 +460,9 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         log.top_product_orders = summary["top_product_orders"]
         log.finished_at = utc_now()
 
-        client = await runtime.ensure_telegram_client(
+        client = await runtime.ensure_cabinet_client(
             session,
-            telegram_id=telegram_id,
+            cabinet_id=cabinet_id,
             is_active=True,
         )
         client.status = (
@@ -499,13 +503,13 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
         rows_updated=summary["rows_updated"],
     )
     logger.info(
-        f"Nightly Google Sheets usage for telegram_id={telegram_id}: "
+        f"Nightly Google Sheets usage for cabinet_id={cabinet_id}: "
         f"read={google_api_usage['read']}, "
         f"write={google_api_usage['write']}, "
         f"total={google_api_usage['total']}"
     )
 
-    if is_first_fill:
+    if is_first_fill and not settings.reduced_service_mode:
         sheet_url = user_sheet.spreadsheet_url or f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
         message = (
             "✅ <b>Первая версия таблицы готова</b>\n\n"
@@ -513,12 +517,12 @@ async def _do_update(telegram_id: int, log_id: int) -> None:
             "Остальные данные за месяц будут догружаться автоматически, а таблица будет пересобираться примерно раз в час.\n\n"
             f"<a href=\"{sheet_url}\">📈 Открыть аналитику</a>"
         )
-        await send_telegram_message(chat_id=telegram_id, text=message)
+        await send_cabinet_message(cabinet_id=cabinet_id, text=message)
     else:
         logger.info(
-            f"Nightly success notification suppressed for telegram_id={telegram_id}"
+            f"Nightly success notification suppressed for cabinet_id={cabinet_id}"
         )
-    logger.info(f"=== Update complete for telegram_id={telegram_id} ===")
+    logger.info(f"=== Update complete for cabinet_id={cabinet_id} ===")
 
 
 async def _has_any_cached_client_data(spreadsheet_id: str) -> bool:
@@ -555,7 +559,7 @@ async def _has_running_primary_sync_job(client_id: int) -> bool:
 
 async def _run_initial_fill_progressive(
     *,
-    telegram_id: int,
+    cabinet_id: int,
     spreadsheet_id: str,
     wb_api_key: str,
     builder: MasterSheetBuilder,
@@ -564,7 +568,7 @@ async def _run_initial_fill_progressive(
     is_basic_token = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
     logger.info(
         "initial_fill_progressive: bootstrap raw caches from "
-        f"{fmt_date(date_from)} to {fmt_date(target_date)} for telegram_id={telegram_id}"
+        f"{fmt_date(date_from)} to {fmt_date(target_date)} for cabinet_id={cabinet_id}"
     )
 
     bootstrap_rows = await _sync_aggregated_statistics_into_funnel_cache(
@@ -701,7 +705,7 @@ async def _run_initial_fill_progressive(
             wb_api_key=wb_api_key,
             spreadsheet_id=spreadsheet_id,
         )
-    logger.success(f"initial_fill_progressive: partial-first build complete for telegram_id={telegram_id}")
+    logger.success(f"initial_fill_progressive: partial-first build complete for cabinet_id={cabinet_id}")
     return target_date
 
 
@@ -808,7 +812,7 @@ async def _sync_aggregated_statistics_into_funnel_cache(
 
 async def _mark_sync_failed(
     runtime: ClientRuntimeService,
-    telegram_id: int,
+    cabinet_id: int,
     sync_job_id: int,
     error: str,
     is_first_fill: bool,
@@ -819,14 +823,14 @@ async def _mark_sync_failed(
             sync_job.status = SyncJobStatus.FAILED
             sync_job.error_message = error[:2000]
             sync_job.finished_at = utc_now()
-        client = await runtime.get_client_by_telegram(session, telegram_id)
+        client = await runtime.get_client_by_cabinet(session, cabinet_id)
         if client and is_first_fill:
             client.status = ClientStatus.FAILED
 
 
 async def _mark_key_update_required(
     runtime: ClientRuntimeService,
-    telegram_id: int,
+    cabinet_id: int,
     sync_job_id: int,
     error: str,
     is_first_fill: bool,
@@ -838,7 +842,7 @@ async def _mark_key_update_required(
             sync_job.error_message = error[:2000]
             sync_job.finished_at = utc_now()
 
-        client = await runtime.get_client_by_telegram(session, telegram_id)
+        client = await runtime.get_client_by_cabinet(session, cabinet_id)
         if client:
             client.status = ClientStatus.FAILED if is_first_fill else ClientStatus.ACTIVE
             client_sheet = (

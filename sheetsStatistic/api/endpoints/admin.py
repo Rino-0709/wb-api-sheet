@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from api.deps import verify_api_key
+from api.endpoints.sheets import _owned_cabinet
 from config import settings
 from database.models import UpdateLog, UpdateStatus, UserSheet
 from database.session import get_session
@@ -44,6 +45,8 @@ router = APIRouter(
 
 
 class UserSummary(BaseModel):
+    cabinet_id: int
+    cabinet_name: str | None = None
     telegram_id: int
     spreadsheet_id: Optional[str]
     is_active: bool
@@ -52,6 +55,8 @@ class UserSummary(BaseModel):
 
 
 class UserDetail(BaseModel):
+    cabinet_id: int
+    cabinet_name: str | None = None
     telegram_id: int
     spreadsheet_id: Optional[str]
     spreadsheet_url: Optional[str]
@@ -125,6 +130,7 @@ async def list_users(
             last_log = log_result.scalar_one_or_none()
 
             summaries.append(UserSummary(
+                cabinet_id=u.id, cabinet_name=u.cabinet_name,
                 telegram_id=u.telegram_id,
                 spreadsheet_id=u.spreadsheet_id,
                 is_active=u.is_active,
@@ -136,12 +142,10 @@ async def list_users(
 
 
 @router.get("/users/{telegram_id}", response_model=UserDetail)
-async def get_user(telegram_id: int) -> UserDetail:
+async def get_user(telegram_id: int, cabinet_id: int | None = None) -> UserDetail:
     """Get detailed info for a single user."""
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        u = result.scalar_one_or_none()
+        u = await _owned_cabinet(session, telegram_id, cabinet_id)
 
         if u is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"User {telegram_id} not found")
@@ -160,6 +164,7 @@ async def get_user(telegram_id: int) -> UserDetail:
         last_log = (await session.execute(log_stmt)).scalar_one_or_none()
 
     return UserDetail(
+        cabinet_id=u.id, cabinet_name=u.cabinet_name,
         telegram_id=u.telegram_id,
         spreadsheet_id=u.spreadsheet_id,
         spreadsheet_url=u.spreadsheet_url,
@@ -174,17 +179,21 @@ async def get_user(telegram_id: int) -> UserDetail:
 
 
 @router.post("/trigger/{telegram_id}", response_model=TriggerResponse)
-async def trigger_update(telegram_id: int) -> TriggerResponse:
-    """Trigger immediate data update for a user (fire-and-forget)."""
+async def trigger_update(telegram_id: int, cabinet_id: int | None = None, client_id: int | None = None) -> TriggerResponse:
+    """Trigger immediate data update for a selected cabinet."""
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        result = await session.execute(stmt)
-        user_sheet = result.scalar_one_or_none()
+        if client_id is not None:
+            cabinet_id = (await session.execute(
+                select(UserSheet.id).where(UserSheet.telegram_id == telegram_id, UserSheet.client_id == client_id)
+            )).scalar_one_or_none()
+            if cabinet_id is None:
+                raise HTTPException(404, "Cabinet not found")
+        user_sheet = await _owned_cabinet(session, telegram_id, cabinet_id)
 
     if user_sheet is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"User {telegram_id} not found")
 
-    asyncio.create_task(run_update_for_user(telegram_id))
+    asyncio.create_task(run_update_for_user(user_sheet.id))
     logger.info(f"Admin triggered update for telegram_id={telegram_id}")
     return TriggerResponse(accepted=True, message=f"Update started for {telegram_id}")
 
@@ -234,21 +243,20 @@ async def build_debug(body: BuildDebugRequest) -> BuildDebugResponse:
 
 
 @router.post("/users/{telegram_id}/deactivate", response_model=ToggleResponse)
-async def deactivate_user(telegram_id: int) -> ToggleResponse:
+async def deactivate_user(telegram_id: int, cabinet_id: int | None = None) -> ToggleResponse:
     """
     Mark a user inactive and remove their scheduled job.
     Admin equivalent of POST /api/v1/sheets/deactivate.
     """
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        u = (await session.execute(stmt)).scalar_one_or_none()
+        u = await _owned_cabinet(session, telegram_id, cabinet_id)
 
         if u is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"User {telegram_id} not found")
 
         u.is_active = False
 
-    remove_user_job(telegram_id)
+    remove_user_job(u.id)
     logger.info(f"Admin deactivated user {telegram_id}")
     return ToggleResponse(
         telegram_id=telegram_id, is_active=False,
@@ -257,14 +265,13 @@ async def deactivate_user(telegram_id: int) -> ToggleResponse:
 
 
 @router.post("/users/{telegram_id}/activate", response_model=ToggleResponse)
-async def activate_user(telegram_id: int) -> ToggleResponse:
+async def activate_user(telegram_id: int, cabinet_id: int | None = None) -> ToggleResponse:
     """
     Re-activate a user and restore their scheduled job.
     Use after re-subscription or manual reinstatement.
     """
     async with get_session() as session:
-        stmt = select(UserSheet).where(UserSheet.telegram_id == telegram_id)
-        u = (await session.execute(stmt)).scalar_one_or_none()
+        u = await _owned_cabinet(session, telegram_id, cabinet_id)
 
         if u is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"User {telegram_id} not found")
@@ -277,7 +284,7 @@ async def activate_user(telegram_id: int) -> ToggleResponse:
 
         u.is_active = True
 
-    await add_user_job(telegram_id)
+    await add_user_job(u.id)
     logger.info(f"Admin activated user {telegram_id}")
     return ToggleResponse(
         telegram_id=telegram_id, is_active=True,
