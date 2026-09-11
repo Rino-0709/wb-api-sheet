@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from database.models import CabinetNotification
 from database.session import get_session
 from keyboards.inline import sheet_kb
+from services.worker_notifications import send_worker_notifications
 
 POLL_INTERVAL_SECONDS = 60
 
@@ -26,6 +27,12 @@ async def run_delayed_notifications_loop(bot: Bot) -> None:
             raise
         except Exception as exc:
             logger.exception(f"Delayed notification loop failed: {exc}")
+        try:
+            await send_worker_notifications(bot)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Worker notification loop failed: {}", type(exc).__name__)
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 

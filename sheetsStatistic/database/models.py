@@ -1642,6 +1642,20 @@ class WbTariffReturnDaily(Base):
     )
 
 
+class WorkerNotification(Base):
+    __tablename__ = "worker_notification"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    parse_mode: Mapped[str] = mapped_column(Text, server_default="HTML", nullable=False)
+    silent: Mapped[bool] = mapped_column(Boolean, server_default="false", nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class CabinetNotification(Base):
     __tablename__ = "cabinet_notification"
 

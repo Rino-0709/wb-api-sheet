@@ -1,27 +1,12 @@
-"""
-Sends Telegram messages to users via Bot API HTTP calls.
-
-Uses aiohttp directly (no aiogram dependency) — we just call
-the sendMessage endpoint. The bot token is read from config.
-
-Called after every successful update job to send the daily summary.
-"""
+"""Queue client notifications for delivery by the bot on the NL server."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-import aiohttp
+from sqlalchemy import text as sql_text
+from database.session import get_session
 from loguru import logger
-
-from config import settings
-
-_SEND_MESSAGE_URL = (
-    f"{settings.telegram_api_url}/bot"
-    f"{settings.bot_token.get_secret_value()}"
-    f"/sendMessage"
-)
-
 
 async def send_telegram_message(
     chat_id: int,
@@ -30,9 +15,9 @@ async def send_telegram_message(
     disable_notification: bool = False,
 ) -> bool:
     """
-    Send a message to a Telegram user.
+    Persist a message for the NL bot, without contacting Telegram.
 
-    Returns True on success, False on failure (non-blocking).
+    True means queued, not delivered. The NL bot retries delivery independently.
     """
     payload = {
         "chat_id": chat_id,
@@ -42,17 +27,14 @@ async def send_telegram_message(
         "disable_notification": disable_notification,
     }
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(_SEND_MESSAGE_URL, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                if resp.status == 200:
-                    return True
-                body = await resp.text()
-                logger.error(
-                    f"Telegram sendMessage failed {resp.status} for chat_id={chat_id}: {body}"
-                )
-                return False
+        async with get_session() as session:
+            await session.execute(sql_text(
+                "INSERT INTO worker_notification (chat_id, message_text, parse_mode, silent) "
+                "VALUES (:chat_id, :text, :parse_mode, :disable_notification)"
+            ), payload)
+        return True
     except Exception as exc:
-        logger.error(f"Telegram sendMessage error for chat_id={chat_id}: {exc}")
+        logger.error("Notification enqueue failed: {}", type(exc).__name__)
         return False
 
 

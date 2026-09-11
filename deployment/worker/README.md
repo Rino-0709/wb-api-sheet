@@ -85,6 +85,27 @@ sudo -u postgres psql \
 The application directory stays owned by `root:wbstatistic`. Only `logs`,
 `.cache`, `tmp`, and `google_token.json` are writable by the worker.
 
+### Public Sheets API and NL notification delivery
+
+Run `deployment/bots/worker-notifications.sql` as PostgreSQL administrator after
+creating the scoped bot roles, before updating the client bot and worker. This
+additive migration preserves existing data. It gives the client bot only SELECT
+and UPDATE access to the worker outbox; it cannot insert arbitrary notifications.
+The worker queues messages in PostgreSQL. Only the NL client bot calls Telegram,
+polling via the existing SSH database tunnel every minute. Delivery retries are
+persistent; sent message bodies are cleared. Delivery is at-least-once: a crash
+after Telegram accepted a message but before DB commit can produce a duplicate.
+
+For the current IP-based HTTPS setup, run `enable-sheets-api.py` using the worker
+venv as root and restart `wb-sheets-worker`. It includes `sheets-api.nginx.conf`
+inside the existing TLS virtual host and configures
+`SHEETS_API_BASE_URL=https://77.91.115.226/sheets-api`. Only the listed Apps Script
+POST endpoints and health check are exposed; bot/admin routes remain private.
+Each copied workbook receives its own signed credential. Existing workbook
+configs are not rewritten by this deployment. Sharing remains anyone-with-link
+edit access, by product decision. Do not put shared bot/master credentials in a
+workbook. Full Google/WB validation is deferred to the first test client.
+
 Install the unit:
 
 ```bash
