@@ -11,6 +11,11 @@ The authoritative project is `C:\WbStatisticRnp`, not legacy copies.
 - `wb-worker-tunnel`: unprivileged `wbtunnel`, automatic reconnect.
 - `wb-offsite-backup.timer`: one encrypted copy of the worker database.
 
+Current client Telegram identity: `@PrimeSeller_wb_bot` (switched 2026-09-11).
+The former `@auth_hackathon_bot` polling instance is stopped. Admin identity
+remains `@wb_sheets_admin_bot`. Existing database records were not changed.
+Users must start the new bot before it can message them.
+
 Both bots use long polling; no public webhook or database ports are opened.
 Root passwords were rotated; password SSH is disabled and fail2ban is enabled.
 Use `~/.ssh/wb_rnp_bots_2026` for administration.
@@ -51,6 +56,17 @@ Run `verify-bot.py` with each bot's venv from its working directory to check
 database, authenticated backend access and Telegram identity without sending
 messages or creating client spreadsheets. Check journals for polling conflicts.
 Do not run another polling instance with the same tokens locally.
+
+For token changes, `switch-client-token.py --expected USERNAME` reads stdin and
+checks Telegram identity and absence of a webhook. Apply with `--env PATH` and
+`--group SERVICE_GROUP` on Linux after stopping the old client service. Update
+both client and worker tokens before restarting; do not change admin credentials.
+`--recovery-json PATH` updates the protected local provisioning artifact.
+If the worker cannot reach Telegram, validate on the bot host/local PC and use
+`configure-worker-notifications.py` to apply the validated token on the worker.
+During this switch the RU worker's direct Telegram connection timed out, while
+NL bot checks succeeded. Direct worker notifications need a separate connectivity
+fix; changing a token does not repair that network path.
 
 ## Recovery and readiness
 
