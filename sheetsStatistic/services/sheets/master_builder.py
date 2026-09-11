@@ -7068,7 +7068,9 @@ class MasterSheetBuilder:
                 )
                 logger.info("daily_update: refreshed Планирование with structural sync")
             except Exception as exc:
-                logger.warning(f"daily_update: Планирование rebuild failed (non-critical): {exc}")
+                raise SheetRebuildUnavailableError(
+                    f"daily_update: Планирование rebuild failed: {exc}"
+                ) from exc
 
         if PLAN_FACT_SHEET_TITLE in sheet_ids or "План  Факт" in sheet_ids:
             try:
@@ -7079,7 +7081,9 @@ class MasterSheetBuilder:
                 )
                 logger.info("daily_update: refreshed План/Факт with structural sync")
             except Exception as exc:
-                logger.warning(f"daily_update: План/Факт rebuild failed (non-critical): {exc}")
+                raise SheetRebuildUnavailableError(
+                    f"daily_update: План/Факт rebuild failed: {exc}"
+                ) from exc
 
         logger.success(
 
