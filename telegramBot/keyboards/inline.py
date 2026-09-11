@@ -24,7 +24,6 @@ def main_menu_kb() -> InlineKeyboardMarkup:
             callback_data="my_sheet",
         ),
     )
-    builder.row(InlineKeyboardButton(text="Добавить кабинет", callback_data="add_cabinet"))
     builder.row(
         InlineKeyboardButton(text="❓ Как это работает", callback_data="how_it_works"),
     )

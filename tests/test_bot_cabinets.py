@@ -23,7 +23,7 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.storage = MemoryStorage()
         self.state = FSMContext(self.storage, StorageKey(bot_id=1, chat_id=101, user_id=101))
-        self.target = SimpleNamespace(answer=AsyncMock())
+        self.target = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), from_user=SimpleNamespace(id=101))
         self.call = SimpleNamespace(answer=AsyncMock(), message=self.target, from_user=SimpleNamespace(id=101))
 
     async def asyncTearDown(self):
@@ -37,8 +37,59 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.state.get_data(), {"cabinet_name": "Shop A", "cabinet_id": None})
         self.assertEqual(await self.state.get_state(), key_input.KeyInputStates.waiting_for_key.state)
         callbacks = [b.callback_data for row in main_menu_kb().inline_keyboard for b in row]
-        self.assertIn("add_cabinet", callbacks)
+        self.assertNotIn("add_cabinet", callbacks)
         self.assertNotIn("subscribe", callbacks)
+
+    async def test_cabinet_list_edits_current_message(self):
+        cabinets = [{"cabinet_id": 22, "cabinet_name": "Shop A"}]
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=cabinets)) as get:
+            await sheet.cb_my_sheet(self.call, self.state)
+        get.assert_awaited_once_with(101)
+        self.target.answer.assert_not_awaited()
+        self.target.edit_text.assert_awaited_once()
+        buttons = [b for row in self.target.edit_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual([b.callback_data for b in buttons], ["cabinet:22", "add_cabinet", "back_to_main"])
+        self.assertEqual(buttons[-1].text, "Главное меню")
+
+    async def test_empty_cabinet_list_keeps_add_button(self):
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=[])):
+            await sheet.cb_my_sheet(self.call, self.state)
+        self.target.answer.assert_not_awaited()
+        buttons = self.target.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([row[0].callback_data for row in buttons], ["add_cabinet", "back_to_main"])
+
+    async def test_pagination_edits_current_message(self):
+        self.call.data = "cabinet_page:1"
+        cabinets = [{"cabinet_id": i, "cabinet_name": str(i)} for i in range(21)]
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=cabinets)):
+            await sheet.cb_cabinet_page(self.call, self.state)
+        self.target.answer.assert_not_awaited()
+        buttons = self.target.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(buttons[0][0].callback_data, "cabinet:20")
+        self.assertEqual(buttons[1][0].callback_data, "cabinet_page:0")
+
+    async def test_list_error_edits_instead_of_sending(self):
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=None)):
+            await sheet.cb_my_sheet(self.call, self.state)
+        self.target.answer.assert_not_awaited()
+        self.assertIn("недоступен", self.target.edit_text.await_args.args[0])
+
+    async def test_command_replies_instead_of_editing_user_message(self):
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=[])):
+            await sheet.cmd_my_sheet(self.target, self.state)
+        self.target.answer.assert_awaited_once()
+        self.target.edit_text.assert_not_awaited()
+
+    async def test_repeated_callback_does_not_send_duplicate(self):
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import EditMessageText
+        self.target.edit_text.side_effect = TelegramBadRequest(
+            method=EditMessageText(text="same"), message="Bad Request: message is not modified",
+        )
+        with patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=[])):
+            await sheet.cb_my_sheet(self.call, self.state)
+        self.target.answer.assert_not_awaited()
+        self.call.answer.assert_awaited_once()
 
     async def test_callback_uses_owner_not_bot_message_sender(self):
         self.call.data = "cabinet_key:22"

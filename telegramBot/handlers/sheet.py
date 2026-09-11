@@ -10,16 +10,23 @@ from handlers.key_input import KeyInputStates, wb_key_prompt_text
 from keyboards.inline import main_menu_kb, sheet_kb
 from keyboards.reply import cancel_kb
 from services.backend_service import BackendService
+from utils import safe_edit_callback_text
 
 router = Router(name="sheet")
 _backend = BackendService()
 
 
-async def _show_cabinets(target: Message, owner_id: int, state: FSMContext, page: int = 0):
+async def _show_cabinets(target: Message, owner_id: int, state: FSMContext, page: int = 0, *, call: CallbackQuery | None = None):
+    async def render(text: str, reply_markup: InlineKeyboardMarkup):
+        if call is not None:
+            await safe_edit_callback_text(call, text, reply_markup=reply_markup)
+        else:
+            await target.answer(text, reply_markup=reply_markup)
+
     await state.clear()
     cabinets = await _backend.list_cabinets(owner_id)
     if cabinets is None:
-        await target.answer("Сервер временно недоступен. Попробуйте позже.", reply_markup=main_menu_kb())
+        await render("Сервер временно недоступен. Попробуйте позже.", reply_markup=main_menu_kb())
         return
     page = max(0, min(page, max(0, (len(cabinets) - 1) // 20)))
     rows = [
@@ -35,7 +42,7 @@ async def _show_cabinets(target: Message, owner_id: int, state: FSMContext, page
         rows.append(navigation)
     rows += [[InlineKeyboardButton(text="Добавить кабинет", callback_data="add_cabinet")],
              [InlineKeyboardButton(text="Главное меню", callback_data="back_to_main")]]
-    await target.answer(
+    await render(
         "Выберите кабинет:" if cabinets else "Кабинетов пока нет. Добавьте первый кабинет.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -48,18 +55,17 @@ async def cmd_my_sheet(message: Message, state: FSMContext):
 
 @router.callback_query(F.data.in_({"my_sheet", "change_wb_key"}))
 async def cb_my_sheet(call: CallbackQuery, state: FSMContext):
-    await call.answer()
-    await _show_cabinets(call.message, call.from_user.id, state)
+    await _show_cabinets(call.message, call.from_user.id, state, call=call)
 
 
 @router.callback_query(F.data.startswith("cabinet_page:"))
 async def cb_cabinet_page(call: CallbackQuery, state: FSMContext):
-    await call.answer()
     try:
         page = int(call.data.split(":")[1])
     except (ValueError, IndexError):
+        await call.answer()
         return
-    await _show_cabinets(call.message, call.from_user.id, state, page)
+    await _show_cabinets(call.message, call.from_user.id, state, page, call=call)
 
 
 @router.callback_query(F.data == "add_cabinet")
