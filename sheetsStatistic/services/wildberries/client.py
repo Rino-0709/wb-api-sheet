@@ -192,6 +192,10 @@ class WBClient:
         replayable = (not path.rstrip("/").endswith("/status")
                       and path.rstrip("/") != "/api/finance/v1/sales-reports/detailed")
         cached = await request_budget.read_page(page) if replayable else None
+        fullstats = path.rstrip("/") == "/adv/v3/fullstats"
+        if fullstats and cached is not None and cached.get("data") is None:
+            await request_budget.discard_page(page)
+            cached = None
         if cached is not None:
             return cached["data"]
 
@@ -282,6 +286,16 @@ class WBClient:
                     content_type = resp.content_type or ""
                     if "json" in content_type:
                         data = await resp.json()
+                        if fullstats and data is None:
+                            logger.warning(
+                                "Advertising fullstats returned JSON null (HTTP {}); "
+                                "not cached, retry deferred without changing existing data",
+                                resp.status,
+                            )
+                            raise WBRetryLaterError(
+                                method=method, path=path, status=resp.status,
+                                retry_after_seconds=max(gap, 60), url=url,
+                            )
                         if replayable:
                             await request_budget.save_page(page, data)
                         return data

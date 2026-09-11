@@ -133,3 +133,12 @@ async def save_page(key: str, data) -> None:
 async def clear_pages(scope: str) -> None:
     async with get_session() as session:
         await session.execute(delete(WBRequestPage).where(WBRequestPage.scope == scope))
+
+
+async def discard_page(key: str) -> None:
+    """Invalidate only one response, never its seller's rate-limit reservation."""
+    scope = _SCOPE.get()
+    if scope is not None:
+        async with get_session() as session:
+            await session.execute(delete(WBRequestPage).where(
+                WBRequestPage.scope == scope, WBRequestPage.key == key))
