@@ -1,0 +1,19 @@
+[Unit]
+Description=Restricted SSH tunnel to WB worker and database
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=wbtunnel
+Group=wbtunnel
+ExecStart=/usr/bin/ssh -NT -i /etc/wbstatistic/tunnel_key -o UserKnownHostsFile=/etc/wbstatistic/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:15432:127.0.0.1:5432 -L 127.0.0.1:18000:127.0.0.1:8000 wbtunnel@77.91.115.226
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

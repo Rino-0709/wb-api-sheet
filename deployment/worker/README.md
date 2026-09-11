@@ -13,9 +13,10 @@
 - Google OAuth access was verified for template
   `1WfX6tytRmS6IT3vsJufHv04wX4Yhm3GTLpfFTgEzpuU` and folder
   `1S1J0UIPD7KUPfmrGHqShLO5QO7ItuHOJ`. No test client tables were created.
-- Scheduler is running with no clients. Bots are not installed here.
-- Public HTTPS, bot credentials/networking, off-server backups, and an actual
-  end-to-end client provisioning test remain to be configured/performed.
+- Bots are installed separately on `193.109.69.88`; see `deployment/bots`.
+- Bot credentials and restricted SSH networking are configured. An encrypted
+  off-server backup is retained on that host; restore was verified.
+- Public HTTPS and an actual end-to-end client provisioning test remain pending.
 
 Check health without exposing credentials over public HTTP:
 
@@ -62,9 +63,9 @@ the two append-output log files must be owned by `wbstatistic:wbstatistic`.
 
 Install and enable the service below, plus the units in `deployment/database-backup`.
 Host timezone is Europe/Moscow. The backup timer tries from 06:00 to 10:00 MSK,
-skipping after that day's successful backup. The current backup is local only;
-loss of the server would lose both DB and backup. A manual backup was restored
-successfully into a separate temporary database during provisioning.
+skipping after that day's successful backup. The bot host separately pulls one
+encrypted copy; see `deployment/database-backup/README.md`. A manual backup was
+restored successfully into a separate temporary database during provisioning.
 
 ## Role maintenance
 

@@ -1,0 +1,23 @@
+[Unit]
+Description=WB RNP Admin Telegram Bot
+Wants=network-online.target wb-worker-tunnel.service
+After=network-online.target wb-worker-tunnel.service
+StartLimitIntervalSec=0
+
+[Service]
+User=wbadmin
+Group=wbadmin
+WorkingDirectory=/opt/wbstatistic/adminTelegramBot
+ExecStart=/opt/wbstatistic/adminTelegramBot/.venv/bin/python main.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

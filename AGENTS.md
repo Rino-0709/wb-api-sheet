@@ -17,10 +17,15 @@
 
 - The user-confirmed DB/worker server is `77.91.115.226` (Ubuntu 24.04,
   OS hostname `31562.example.ru`), provisioned on 2026-09-11.
-- Only PostgreSQL and the shortened worker run there. The bot server is pending.
+- Only PostgreSQL and the shortened worker run there. The two bots run on the
+  user-confirmed `193.109.69.88` (Ubuntu 24.04, hostname `vm-v3-nano`).
+- Bot-host SSH key: `~/.ssh/wb_rnp_bots_2026`; production units and setup are
+  documented in `deployment/bots/README.md`. Do not start duplicate local polling.
 - Use the dedicated SSH key at `~/.ssh/wb_rnp_prod_2026`. Password SSH is disabled.
-- PostgreSQL and worker API listen on loopback only. Use SSH tunnels until
-  protected inter-server networking and public HTTPS are configured.
+- PostgreSQL and worker API listen on loopback only. The bot host has a restricted
+  persistent SSH tunnel. Public HTTPS for Apps Script is still pending.
+- Local recovery files are in `C:\Users\spehl\WBStatistic-Access`, outside Git.
+- The bot host retains one encrypted DB backup; its decryption key is not there.
 - Other IP addresses and credentials found in historical files are obsolete and must
   not be used for SSH, deployment, database access, or service configuration.
 - Before any remote action, obtain the new target from the user and verify its

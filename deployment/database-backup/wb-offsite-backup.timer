@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new encrypted DB backup hourly after the nightly window
+
+[Timer]
+OnCalendar=*-*-* 06..14:20:00
+Persistent=true
+Unit=wb-offsite-backup.service
+
+[Install]
+WantedBy=timers.target

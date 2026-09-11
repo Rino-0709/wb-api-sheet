@@ -1,0 +1,15 @@
+[Unit]
+Description=Pull one encrypted WB database backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wbstatistic/deployment/database-backup/pull-encrypted.py
+TimeoutStartSec=35min
+UMask=0077
+Nice=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/wbstatistic
