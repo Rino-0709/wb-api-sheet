@@ -54,7 +54,7 @@ from services.wildberries.rate_limits import (  # noqa: E402
 
 def _personal_token() -> str:
     payload = base64.urlsafe_b64encode(
-        json.dumps({"acc": 0}).encode("utf-8")
+        json.dumps({"acc": 3}).encode("utf-8")
     ).decode("ascii").rstrip("=")
     return "header." + payload + ".signature"
 from services.wildberries.finance import FinanceDetailedService  # noqa: E402

@@ -8,7 +8,7 @@ Flow
 1. GET /adv/v1/promotion/count
    Response: {"adverts": [{type, status, count, advert_list: [{advertId, changeTime}]}, ...]}
    Keep only type 8 (Единая РК) and type 9 (Ручная РК) — other types are legacy.
-   Rate: fast (5 req/sec)
+   Basic: 1 request per 15 minutes
 
 2. GET /api/advert/v2/adverts?ids=...&statuses=...
    ids — comma-separated, max 50 per request
@@ -17,13 +17,13 @@ Flow
      bid_type          → advert_type column ("unified"/"manual")
      len(nm_settings)  → nm_count column (Артикулов в РК)
      nm_settings[].bids_kopecks.search / 100  → cpm per (advert_id, nm_id) in ₽
-   Rate: fast (5 req/sec)
+   Basic: 1 request per hour
 
 3. GET /adv/v3/fullstats?ids=...&beginDate=...&endDate=...
    ids — comma-separated, max 50 per request
    Returns per-campaign → per-day → per-app → per-nm stats.
    We aggregate across all appTypes (ignore the breakdown).
-   Rate: 3 req/min — use 40s interval to avoid collisions with client retries.
+   Basic: 1 request per hour; progress is journaled by WBClient.
 
 Result
 ------
@@ -33,7 +33,6 @@ One AdCampaignRow per (advertId × date × nmId).
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import date
 from typing import Any
 
@@ -50,29 +49,6 @@ _ADVERTS_BATCH   = 50   # max campaigns per /api/advert/v2/adverts request
 # All possible campaign statuses (pass all so we get CPM for any state)
 _ALL_STATUSES = "-1,4,7,8,9,11"
 
-
-# ── Rate limiter ──────────────────────────────────────────────────────────────
-
-class _RateLimiter:
-    """
-    Smooth rate limiter — issues 1 request every `gap` seconds.
-    Callers queue via a Lock; each is spaced `gap` seconds apart.
-    """
-
-    def __init__(self, burst: int, interval: float) -> None:
-        self._gap      = interval / burst
-        self._lock     = asyncio.Lock()
-        self._ready_at = 0.0
-
-    async def acquire(self) -> None:
-        async with self._lock:
-            now = time.monotonic()
-            if now < self._ready_at:
-                await asyncio.sleep(self._ready_at - now)
-            self._ready_at = max(time.monotonic(), self._ready_at) + self._gap
-
-
-# ── Service ───────────────────────────────────────────────────────────────────
 
 class AdCampaignsService:
     """
@@ -100,9 +76,6 @@ class AdCampaignsService:
             f"AdCampaignsService: fetching {fmt_date(date_from)} → {fmt_date(date_to)}"
         )
 
-        # /adverts can go fast; /fullstats needs 40s gap to avoid 429 on retries
-        fast_limiter = _RateLimiter(burst=5, interval=1.0)   # 200 ms between requests
-        slow_limiter = _RateLimiter(burst=1, interval=40.0)  # 40s between requests
 
         async with WBClient(
             self._api_key,
@@ -111,22 +84,31 @@ class AdCampaignsService:
         ) as client:
 
             # Step 1: collect type-8/9 IDs from /count
-            advert_ids = await self._fetch_all_ids(client, fast_limiter)
+            advert_ids = await self._fetch_all_ids(client)
             if not advert_ids:
                 logger.warning("AdCampaignsService: no type-8/9 campaigns found in /count")
                 return []
             logger.info(f"AdCampaignsService: {len(advert_ids)} type-8/9 campaigns")
 
-            # Step 2: get bid_type, nm_count, per-nm CPM from /adverts
-            bid_type_map, nm_count_map, cpm_nm_map = await self._fetch_advert_details(
-                client, advert_ids, fast_limiter
+            # Both endpoints depend on campaign IDs, but not on each other's quota.
+            details, stats = await asyncio.gather(
+                self._fetch_advert_details(client, advert_ids),
+                self._fetch_fullstats(client, advert_ids, {}, {}, {},
+                                      date_from, date_to),
+                return_exceptions=True,
             )
-
-            # Step 3: per-day per-nm stats from /fullstats
-            rows = await self._fetch_fullstats(
-                client, advert_ids, bid_type_map, nm_count_map, cpm_nm_map,
-                date_from, date_to, slow_limiter,
-            )
+            errors = [value for value in (details, stats) if isinstance(value, BaseException)]
+            if errors:
+                fatal = [error for error in errors if not isinstance(error, WBRetryLaterError)]
+                if fatal:
+                    raise fatal[0]
+                raise min(errors, key=lambda error: error.retry_after_seconds)
+            bid_type_map, nm_count_map, cpm_nm_map = details
+            rows = stats
+            for row in rows:
+                row.advert_type = bid_type_map.get(row.advert_id, "")
+                row.nm_count = nm_count_map.get(row.advert_id, 0)
+                row.cpm = cpm_nm_map.get((row.advert_id, row.nm_id), 0.0)
 
         logger.info(f"AdCampaignsService: done — {len(rows)} rows")
         return rows
@@ -136,7 +118,6 @@ class AdCampaignsService:
     async def _fetch_all_ids(
         self,
         client:  WBClient,
-        limiter: _RateLimiter,
     ) -> list[int]:
         """
         GET /adv/v1/promotion/count
@@ -153,7 +134,7 @@ class AdCampaignsService:
 
         Returns deduplicated list of type-8/9 advertIds.
         """
-        await limiter.acquire()
+        # WBClient owns the durable per-method quota.
         try:
             resp: Any = await client.get(self._COUNT_PATH)
         except (WBRetryLaterError, PermissionError):
@@ -173,7 +154,7 @@ class AdCampaignsService:
 
         seen: dict[int, bool] = {}
         total_all   = 0
-        skipped_arc = 0   # archived (status=7) type-8/9 campaigns
+        skipped_status = 0   # statuses unsupported by fullstats
 
         for group in adverts_groups:
             if not isinstance(group, dict):
@@ -190,13 +171,12 @@ class AdCampaignsService:
                 )
                 continue
 
-            # Skip archived campaigns (status=7) — fullstats returns null for them,
-            # wasting one rate-limited slot (40s) per batch that contains only archived IDs.
-            if adv_status == 7:
-                skipped_arc += len(advert_list)
+            # fullstats supports completed, active and paused campaigns.
+            if adv_status not in {7, 9, 11}:
+                skipped_status += len(advert_list)
                 logger.debug(
-                    f"AdCampaignsService: /count skip archived type={adv_type} "
-                    f"status=7 count={len(advert_list)}"
+                    f"AdCampaignsService: /count skip unsupported type={adv_type} "
+                    f"status={adv_status} count={len(advert_list)}"
                 )
                 continue
 
@@ -209,8 +189,8 @@ class AdCampaignsService:
         advert_ids = list(seen.keys())
         logger.info(
             f"AdCampaignsService: /count — {total_all} total, "
-            f"{len(advert_ids)} type-8/9 non-archived kept"
-            + (f", {skipped_arc} archived skipped" if skipped_arc else "")
+            f"{len(advert_ids)} type-8/9 supported kept"
+            + (f", {skipped_status} unsupported statuses skipped" if skipped_status else "")
         )
         return advert_ids
 
@@ -220,7 +200,6 @@ class AdCampaignsService:
         self,
         client:     WBClient,
         advert_ids: list[int],
-        limiter:    _RateLimiter,
     ) -> tuple[
         dict[int, str],                   # bid_type_map:  {advertId: "unified"|"manual"}
         dict[int, int],                   # nm_count_map:  {advertId: nm_count}
@@ -244,7 +223,7 @@ class AdCampaignsService:
             batch   = advert_ids[i : i + _ADVERTS_BATCH]
             ids_str = ",".join(str(a) for a in batch)
 
-            await limiter.acquire()
+            # WBClient owns the durable per-method quota.
             try:
                 resp: Any = await client.get(
                     self._ADVERTS_PATH,
@@ -311,12 +290,11 @@ class AdCampaignsService:
         cpm_nm_map:   dict[tuple[int, int], float],
         date_from:    date,
         date_to:      date,
-        limiter:      _RateLimiter,
     ) -> list[AdCampaignRow]:
         """
         GET /adv/v3/fullstats?ids=...&beginDate=...&endDate=...
 
-        Max 50 IDs per request; 40s between requests (3 req/min with retry buffer).
+        Max 50 IDs per request. WBClient enforces the token-specific quota.
 
         Per campaign → per day → per app → per nm.
         We sum stats across all apps (appTypes) for each nm_id per day.
@@ -330,7 +308,7 @@ class AdCampaignsService:
             batch   = advert_ids[i : i + _FULLSTATS_BATCH]
             ids_str = ",".join(str(a) for a in batch)
 
-            await limiter.acquire()
+            # WBClient owns the durable per-method quota.
             logger.debug(
                 f"AdCampaignsService: fullstats batch {batch_idx+1}/{total_batches} "
                 f"({len(batch)} campaigns)"

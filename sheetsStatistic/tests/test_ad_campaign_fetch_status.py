@@ -18,11 +18,6 @@ from services.storage.ad_campaigns_db import _successful_fetch_day_payloads  # n
 from services.wildberries.ad_campaigns import AdCampaignsService  # noqa: E402
 
 
-class _NoWaitLimiter:
-    async def acquire(self) -> None:
-        return None
-
-
 class _FakeClient:
     def __init__(self, response=None, error: Exception | None = None) -> None:
         self.response = response
@@ -57,7 +52,6 @@ async def test_count_response_without_campaigns_is_successful_empty_data() -> No
 
     result = await service._fetch_all_ids(
         _FakeClient({"adverts": [], "all": 0}),
-        _NoWaitLimiter(),
     )
 
     assert result == []
@@ -70,5 +64,4 @@ async def test_failed_count_request_is_not_treated_as_empty_data() -> None:
     with pytest.raises(RuntimeError, match="/count request failed"):
         await service._fetch_all_ids(
             _FakeClient(error=OSError("network unavailable")),
-            _NoWaitLimiter(),
-        )
+            )

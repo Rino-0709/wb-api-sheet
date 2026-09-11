@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 from services.storage.finance_db import FinanceDbService
 from services.storage.finance_detailed_db import FinanceDetailedDbService
 from services.storage.paid_storage_sync import resolve_telegram_id_by_spreadsheet
 from services.wildberries.finance import FinanceDetailedService
-from services.wildberries.rate_limits import FinanceBasicPolicy, FinanceRateLimitBlocked
+from services.wildberries.rate_limits import FinanceBasicPolicy
 
 
 @dataclass(frozen=True)
@@ -36,25 +36,7 @@ async def sync_finance_detailed_period_to_db(
     telegram_id = await resolve_telegram_id_by_spreadsheet(spreadsheet_id)
     finance_log_db = FinanceDbService()
     policy = FinanceBasicPolicy()
-    now = datetime.now(timezone.utc)
-    recent_calls = await finance_log_db.recent_call_times(
-        spreadsheet_id,
-        since=now - timedelta(hours=24),
-    )
-    last_success = await finance_log_db.last_success_at(spreadsheet_id)
-    last_retry_after_seconds, last_retry_after_at = await finance_log_db.last_retry_after(spreadsheet_id)
-    verdict = policy.check(
-        now=now,
-        last_success_at=last_success,
-        recent_call_times=recent_calls,
-        last_retry_after_seconds=last_retry_after_seconds,
-        last_retry_after_at=last_retry_after_at,
-    )
-    if not verdict.allowed:
-        raise FinanceRateLimitBlocked(
-            wait_until=verdict.wait_until or (now + policy.min_interval),
-            reason=verdict.reason,
-        )
+    # HTTP-level reservations, not sync-log timestamps, are authoritative.
     log_id = await finance_log_db.log_start(
         spreadsheet_id,
         request_kind=period,
@@ -64,7 +46,6 @@ async def sync_finance_detailed_period_to_db(
     )
     service = FinanceDetailedService(
         wb_api_key,
-        rate_policy=policy,
         max_retry_wait_seconds=max_retry_wait_seconds,
         single_page_mode=True,
     )
@@ -74,15 +55,11 @@ async def sync_finance_detailed_period_to_db(
             date_to=date_to,
             period=period,
             start_rrd_id=start_rrd_id,
-            rate_limit_last_success_at=last_success,
-            rate_limit_recent_calls=recent_calls,
-            rate_limit_last_retry_after_seconds=last_retry_after_seconds,
-            rate_limit_last_retry_after_at=last_retry_after_at,
         )
         rows = result.rows
         should_replace = start_rrd_id <= 0 if replace_existing is None else replace_existing
         saved = 0
-        if rows or should_replace:
+        if rows or (should_replace and result.completed):
             saved = await db.replace_period(
                 spreadsheet_id=spreadsheet_id,
                 date_from=date_from,

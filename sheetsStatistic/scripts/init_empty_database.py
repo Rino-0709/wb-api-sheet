@@ -26,7 +26,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
-    command.stamp(config, "20260911_01")
+    command.stamp(config, "20260911_02")
 
 
 if __name__ == "__main__":

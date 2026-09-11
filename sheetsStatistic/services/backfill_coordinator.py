@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import aiohttp
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
+from uuid import uuid4
+from services.wildberries.request_budget import replay_scope, clear_pages, interval
 
 from loguru import logger
 from sqlalchemy import select
@@ -62,6 +65,9 @@ STREAM_FEEDBACKS = "backfill_feedbacks"
 STREAM_REBUILD_STATE = "backfill_rebuild_state"
 _RUNNING_SYNC_JOB_MAX_AGE_HOURS = 12
 _CLIENT_TICK_LOCKS: dict[int, asyncio.Lock] = {}
+_CLIENT_RUNNERS: dict[int, asyncio.Task] = {}
+_CLIENT_REBUILD_RUNNERS: dict[int, asyncio.Task] = {}
+_CLIENT_SHEET_LOCKS: dict[int, asyncio.Lock] = {}
 _ORDERS_BACKFILL_DIRECTION = "newest_first"
 _FUNNEL_BACKFILL_DIRECTION = "newest_first"
 
@@ -158,7 +164,18 @@ async def run_backfill_tick() -> None:
         return
 
     logger.info(f"backfill_tick: processing {len(clients)} backfilling client(s)")
-    await asyncio.gather(*(run_client_backfill_tick(cabinet_id) for cabinet_id in clients))
+    # Dispatch without holding the global scheduler job until the slowest seller finishes.
+    for cabinet_id in clients:
+        task = _CLIENT_RUNNERS.get(cabinet_id)
+        if task is None or task.done():
+            task = asyncio.create_task(run_client_backfill_tick(cabinet_id))
+            _CLIENT_RUNNERS[cabinet_id] = task
+            task.add_done_callback(_log_runner_result)
+
+
+def _log_runner_result(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception():
+        logger.error("Backfill runner failed: {}", task.exception())
 
 
 async def run_client_backfill_tick(cabinet_id: int) -> None:
@@ -190,8 +207,6 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
 
     client_id, spreadsheet_id, wb_api_key = state
     is_backfilling = await _client_is_backfilling(client_id)
-    if not is_backfilling and await _is_in_nightly_cutoff(cabinet_id):
-        return
     if await _has_running_primary_sync_job(client_id):
         logger.info(
             f"backfill_tick: skipping cabinet_id={cabinet_id} because a primary sync job is running"
@@ -229,12 +244,26 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
             )
             due_specs.append(spec)
             continue
+        if not (progress.checkpoint_json or {}).get("request_scope"):
+            await _set_progress(client_id=client_id, stream_key=spec.key,
+                                cursor_date=progress.cursor_date, cursor_int=progress.cursor_int,
+                                cursor_text=progress.cursor_text,
+                                checkpoint_json=dict(progress.checkpoint_json or {}))
         if _progress_done(progress):
             continue
         if _is_due(progress.checkpoint_json):
             due_specs.append(spec)
 
     if not due_specs:
+        if is_backfilling:
+            await _finish_client_if_complete(client_id, spreadsheet_id, wb_api_key)
+            if not await _client_is_backfilling(client_id):
+                start, end = _target_period()
+                await prepare_client_background_streams(client_id=client_id, date_from=start, date_to=end)
+            else:
+                _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key)
+        else:
+            _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key)
         return
 
     logger.info(
@@ -242,33 +271,73 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
         + ", ".join(spec.key for spec in due_specs)
     )
 
-    results: list[bool] = []
-    for spec in due_specs:
+    async def run_stream(spec):
+        progress = await _get_progress(client_id, spec.key)
+        checkpoint = dict(progress.checkpoint_json or {})
+        start = date.fromisoformat(checkpoint["target_date_from"])
+        end = date.fromisoformat(checkpoint["target_date_to"])
+        scope = checkpoint["request_scope"]
         try:
-            result = await spec.processor(
-                client_id,
-                spec.key,
-                spreadsheet_id,
-                wb_api_key,
-                date_from,
-                date_to,
-            )
+            with replay_scope(scope):
+                result = await spec.processor(client_id, spec.key, spreadsheet_id, wb_api_key, start, end)
+            updated = await _get_progress(client_id, spec.key)
+            if updated and _progress_done(updated):
+                await clear_pages(scope)
+                state = dict(updated.checkpoint_json or {})
+                if (not is_backfilling and state.get("pending_target_date_to")
+                        and state["pending_target_date_to"] != state.get("target_date_to")):
+                    pending_from = date.fromisoformat(state["pending_target_date_from"])
+                    pending_to = date.fromisoformat(state["pending_target_date_to"])
+                    replacement = _default_checkpoint(spec.interval_seconds)
+                    replacement.update(target_date_from=pending_from.isoformat(),
+                        target_date_to=pending_to.isoformat(), request_scope=uuid4().hex,
+                        pending_target_date_from=None, pending_target_date_to=None)
+                    if spec.key == STREAM_FUNNEL:
+                        replacement["direction"] = _FUNNEL_BACKFILL_DIRECTION
+                    if spec.key == STREAM_ORDERS_RAW:
+                        replacement["direction"] = _ORDERS_BACKFILL_DIRECTION
+                    await _set_progress(client_id=client_id, stream_key=spec.key,
+                        cursor_date=_initial_cursor_for_stream(spec.key, pending_from, pending_to),
+                        cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
+                        checkpoint_json=replacement)
+            return result
         except PermissionError as exc:
             await _mark_key_update_required(client_id, cabinet_id, str(exc))
-            logger.warning(
-                f"backfill_tick: auth failure for cabinet_id={cabinet_id}: {exc}"
+        except Exception as exc:
+            # Preserve the cursor and phase on failure; sibling streams must still run.
+            logger.error("Stream {} failed for cabinet {}: {}", spec.key, cabinet_id, exc)
+            checkpoint["last_error"] = str(exc)[:1000]
+            if (spec.key == STREAM_WAREHOUSE and isinstance(exc, aiohttp.ClientResponseError)
+                    and exc.status == 404):
+                await clear_pages(scope)
+                checkpoint.update(phase="create", task_id="", request_scope=uuid4().hex)
+            checkpoint["next_allowed_at"] = time.time() + (
+                exc.retry_after_seconds if isinstance(exc, WBRetryLaterError) else 60
             )
-            return
-        results.append(result)
-    if is_backfilling and any(results):
-        await _maybe_rebuild_after_backfill(
-            client_id=client_id,
-            spreadsheet_id=spreadsheet_id,
-            wb_api_key=wb_api_key,
-        )
+            await _set_progress(client_id=client_id, stream_key=spec.key,
+                                cursor_date=progress.cursor_date, cursor_int=progress.cursor_int,
+                                cursor_text=progress.cursor_text, checkpoint_json=checkpoint)
+        return False
 
+    results = await asyncio.gather(*(run_stream(spec) for spec in due_specs))
+    if any(results):
+        rebuild = await _get_progress(client_id, STREAM_REBUILD_STATE)
+        checkpoint = dict(rebuild.checkpoint_json or {}) if rebuild else {}
+        checkpoint["dirty"] = True
+        checkpoint["generation"] = time.time_ns()
+        await _set_progress(client_id=client_id, stream_key=STREAM_REBUILD_STATE,
+                            cursor_date=None, checkpoint_json=checkpoint)
+    if not is_backfilling:
+        _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key)
     if is_backfilling:
         await _finish_client_if_complete(client_id, spreadsheet_id, wb_api_key)
+        if not await _client_is_backfilling(client_id):
+            # If the initial period crossed midnight, queue the newer period only
+            # after ALL initial cursors have completed.
+            start, end = _target_period()
+            await prepare_client_background_streams(client_id=client_id, date_from=start, date_to=end)
+        else:
+            _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key)
 
 
 async def _load_backfilling_clients() -> list[int]:
@@ -290,7 +359,7 @@ async def _load_backfilling_clients() -> list[int]:
                 ClientSpreadsheet.spreadsheet_id.is_not(None),
                 (
                     (ClientAccount.status == ClientStatus.BACKFILLING)
-                    | (ClientSyncProgress.stream_key.in_(_required_streams()))
+                    | (ClientSyncProgress.stream_key.in_((*_required_streams(), STREAM_REBUILD_STATE)))
                 ),
             )
         )
@@ -301,7 +370,10 @@ async def _load_backfilling_clients() -> list[int]:
             if status == ClientStatus.BACKFILLING:
                 clients.add(int(cabinet_id))
                 continue
-            if _checkpoint_status(checkpoint_json) not in {"", "done"}:
+            if (checkpoint_json or {}).get("dirty") or (
+                _checkpoint_status(checkpoint_json) not in {"", "done"}
+                and "dirty" not in (checkpoint_json or {})
+            ):
                 clients.add(int(cabinet_id))
         return sorted(clients)
 
@@ -368,8 +440,21 @@ async def prepare_client_background_streams(
         )
         if same_target:
             continue
+        if progress and not _progress_done(progress):
+            checkpoint["pending_target_date_from"] = date_from.isoformat()
+            checkpoint["pending_target_date_to"] = date_to.isoformat()
+            await _set_progress(client_id=client_id, stream_key=spec.key,
+                cursor_date=progress.cursor_date, cursor_int=progress.cursor_int,
+                cursor_text=progress.cursor_text, checkpoint_json=checkpoint)
+            continue
+        if checkpoint.get("request_scope"):
+            await clear_pages(checkpoint["request_scope"])
 
         next_checkpoint = _default_checkpoint(spec.interval_seconds)
+        next_checkpoint["request_scope"] = uuid4().hex
+        next_checkpoint["pending_target_date_from"] = None
+        next_checkpoint["pending_target_date_to"] = None
+        next_checkpoint["next_allowed_at"] = float(checkpoint.get("next_allowed_at") or 0)
         next_checkpoint["target_date_from"] = date_from.isoformat()
         next_checkpoint["target_date_to"] = date_to.isoformat()
         if spec.key == STREAM_ORDERS_RAW:
@@ -445,15 +530,27 @@ async def _set_progress(
 ) -> None:
     runtime = ClientRuntimeService()
     async with get_session() as session:
-        await runtime.upsert_progress(
-            session,
-            client_id=client_id,
-            stream_key=stream_key,
-            cursor_date=cursor_date,
-            cursor_int=cursor_int,
-            cursor_text=cursor_text,
-            checkpoint_json=checkpoint_json,
-        )
+        previous = await session.scalar(select(ClientSyncProgress).where(
+            ClientSyncProgress.client_id == client_id,
+            ClientSyncProgress.stream_key == stream_key).with_for_update())
+        old = dict(previous.checkpoint_json or {}) if previous else {}
+        start, end = _target_period()
+        metadata = {
+            "target_date_from": old.get("target_date_from", start.isoformat()),
+            "target_date_to": old.get("target_date_to", end.isoformat()),
+            "request_scope": old.get("request_scope", uuid4().hex),
+            "pending_target_date_from": old.get("pending_target_date_from"),
+            "pending_target_date_to": old.get("pending_target_date_to"),
+        }
+        checkpoint_json = {**metadata, **checkpoint_json}
+        if (stream_key == STREAM_REBUILD_STATE and checkpoint_json.get("dirty") is False
+                and old.get("generation") != checkpoint_json.get("generation")):
+            checkpoint_json["dirty"] = True
+            checkpoint_json["generation"] = old.get("generation")
+        await runtime.upsert_progress(session, client_id=client_id, stream_key=stream_key,
+            cursor_date=cursor_date, cursor_int=cursor_int, cursor_text=cursor_text,
+            checkpoint_json=checkpoint_json)
+
 
 
 def _progress_done(progress: ClientSyncProgress) -> bool:
@@ -491,7 +588,7 @@ async def _mark_retry(
     checkpoint = _default_checkpoint(interval_seconds)
     checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
     checkpoint["last_error"] = error_text[:1000]
-    checkpoint["next_allowed_at"] = time.time() + max(retry_after_seconds, interval_seconds)
+    checkpoint["next_allowed_at"] = time.time() + max(retry_after_seconds, 1)
     if checkpoint_extra:
         checkpoint.update(checkpoint_extra)
     await _set_progress(
@@ -614,7 +711,7 @@ async def _process_orders_raw(
         cursor_date=next_day,
         interval_seconds=spec.interval_seconds,
         rows_written=rows,
-        done=next_day < date_from,
+        done=settings.reduced_service_mode or next_day < date_from,
         checkpoint_extra={"direction": _ORDERS_BACKFILL_DIRECTION},
     )
     return rows > 0
@@ -726,7 +823,7 @@ async def _process_funnel(
     next_day = (
         period_start - timedelta(days=1)
         if sync_result.completed
-        else current_day - timedelta(days=1)
+        else current_day
     )
     await _mark_success(
         client_id,
@@ -805,7 +902,7 @@ async def _process_warehouse(
             next_checkpoint = _default_checkpoint(spec.interval_seconds)
             next_checkpoint["phase"] = "status"
             next_checkpoint["task_id"] = task_id
-            next_checkpoint["next_allowed_at"] = time.time() + spec.interval_seconds
+            next_checkpoint["next_allowed_at"] = time.time() + 1
             await _set_progress(
                 client_id=client_id,
                 stream_key=stream_key,
@@ -817,9 +914,13 @@ async def _process_warehouse(
         if phase == "status":
             status = await service.get_task_status(task_id)
             if status in {"purged", "canceled"}:
-                raise RuntimeError(
-                    f"warehouse_remains: task {task_id} ended with status={status}"
-                )
+                next_checkpoint = _default_checkpoint(spec.interval_seconds)
+                next_checkpoint["phase"] = "create"
+                await clear_pages(checkpoint["request_scope"])
+                next_checkpoint["request_scope"] = uuid4().hex
+                await _set_progress(client_id=client_id, stream_key=stream_key,
+                                    cursor_date=None, checkpoint_json=next_checkpoint)
+                return False
             next_checkpoint = _default_checkpoint(spec.interval_seconds)
             next_checkpoint["phase"] = "download" if status == "done" else "status"
             next_checkpoint["task_id"] = task_id
@@ -880,7 +981,7 @@ async def _process_finance_detailed(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _StreamSpec(stream_key, int(interval(wb_api_key, "/api/finance/v1/sales-reports/detailed")), _process_finance_detailed)
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     start_rrd_id = int(progress.cursor_text or progress.cursor_int or 0) if progress else 0
@@ -941,12 +1042,19 @@ async def _process_finance_detailed(
 
     rows = sync_result.rows_written
     if not sync_result.completed:
+        delay = spec.interval_seconds
+        reason = str(sync_result.stopped_reason or "")
+        if reason.startswith("retry-after:"):
+            try:
+                delay = max(1, int(float(reason.split(":", 1)[1].rstrip("s"))) + 1)
+            except ValueError:
+                pass
         await _mark_success(
             client_id,
             stream_key,
             cursor_date=week_start,
             cursor_text=str(sync_result.last_rrd_id),
-            interval_seconds=spec.interval_seconds,
+            interval_seconds=delay,
             rows_written=rows,
             done=False,
             stopped_reason=sync_result.stopped_reason,
@@ -1022,7 +1130,7 @@ async def _process_feedbacks(
     except WBRetryLaterError as exc:
         checkpoint["status"] = SyncJobStatus.RATE_LIMITED.value
         checkpoint["last_error"] = str(exc)[:1000]
-        checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, spec.interval_seconds)
+        checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, 1)
         await _set_progress(
             client_id=client_id,
             stream_key=stream_key,
@@ -1156,7 +1264,29 @@ async def _process_paid_storage(
     return saved > 0
 
 
-async def _maybe_rebuild_after_backfill(
+def _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key):
+    from services.client_tasks import track_client_task, is_client_paused
+    current = _CLIENT_REBUILD_RUNNERS.get(client_id)
+    if is_client_paused(cabinet_id) or (current and not current.done()):
+        return
+
+    async def run():
+        async with track_client_task(cabinet_id):
+            await _maybe_rebuild_after_backfill(client_id=client_id,
+                spreadsheet_id=spreadsheet_id, wb_api_key=wb_api_key)
+
+    task = asyncio.create_task(run())
+    _CLIENT_REBUILD_RUNNERS[client_id] = task
+    task.add_done_callback(_log_runner_result)
+
+
+async def _maybe_rebuild_after_backfill(*, client_id, spreadsheet_id, wb_api_key, force=False):
+    async with _CLIENT_SHEET_LOCKS.setdefault(client_id, asyncio.Lock()):
+        return await _rebuild_after_backfill_locked(client_id=client_id,
+            spreadsheet_id=spreadsheet_id, wb_api_key=wb_api_key, force=force)
+
+
+async def _rebuild_after_backfill_locked(
     *,
     client_id: int,
     spreadsheet_id: str,
@@ -1166,16 +1296,29 @@ async def _maybe_rebuild_after_backfill(
     interval_seconds = 60 * 60
     progress = await _get_progress(client_id, STREAM_REBUILD_STATE)
     checkpoint = dict(progress.checkpoint_json or _default_checkpoint(interval_seconds)) if progress else _default_checkpoint(interval_seconds)
-    if not force and not _is_due(checkpoint):
+    if not force and (not checkpoint.get("dirty") or not _is_due(checkpoint)):
         return False
 
     builder = MasterSheetBuilder()
-    await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id)
+    try:
+        await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id)
+    except Exception as exc:
+        checkpoint["dirty"] = True
+        checkpoint["next_allowed_at"] = time.time() + 60
+        checkpoint["last_error"] = str(exc)[:1000]
+        await _set_progress(client_id=client_id, stream_key=STREAM_REBUILD_STATE,
+                            cursor_date=None, checkpoint_json=checkpoint)
+        logger.error("Workbook rebuild deferred for client {}: {}", client_id, exc)
+        return False
     await _mark_client_backfilling_visible(client_id)
 
     next_checkpoint = _default_checkpoint(interval_seconds)
     next_checkpoint["status"] = SyncJobStatus.QUEUED.value
     next_checkpoint["last_error"] = ""
+    latest = await _get_progress(client_id, STREAM_REBUILD_STATE)
+    latest_state = dict(latest.checkpoint_json or {}) if latest else {}
+    next_checkpoint["dirty"] = latest_state.get("generation") != checkpoint.get("generation")
+    next_checkpoint["generation"] = latest_state.get("generation")
     next_checkpoint["next_allowed_at"] = time.time() + interval_seconds
     await _set_progress(
         client_id=client_id,
@@ -1236,12 +1379,14 @@ async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api
         if set(_required_streams()) - done_keys:
             return
 
-        await _maybe_rebuild_after_backfill(
+        rebuilt = await _maybe_rebuild_after_backfill(
             client_id=client_id,
             spreadsheet_id=spreadsheet_id,
             wb_api_key=wb_api_key,
             force=True,
         )
+        if not rebuilt:
+            return
 
         client = await session.get(ClientAccount, client_id)
         if client is not None:

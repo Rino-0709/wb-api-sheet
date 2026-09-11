@@ -11,12 +11,13 @@ Handles:
 from __future__ import annotations
 
 import asyncio
+import math
 from typing import Any, Optional
 
 import aiohttp
 from loguru import logger
 
-from config import settings
+from services.wildberries import request_budget
 
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
 _MAX_RETRIES = 5
@@ -46,10 +47,13 @@ class WBRetryLaterError(RuntimeError):
 
 def _retry_wait_seconds(resp: aiohttp.ClientResponse, attempt: int) -> float:
     if resp.status == 429:
-        retry_header = resp.headers.get("X-Ratelimit-Retry") or resp.headers.get("X-Ratelimit-Reset")
+        retry_header = (resp.headers.get("X-Ratelimit-Retry")
+                        or resp.headers.get("Retry-After") or resp.headers.get("X-Ratelimit-Reset"))
         if retry_header:
             try:
-                return max(float(retry_header), 1.0)
+                value = float(retry_header)
+                if math.isfinite(value):
+                    return max(value, 1.0)
             except ValueError:
                 pass
         return 22.0
@@ -179,8 +183,28 @@ class WBClient:
 
         url = f"{self._base_url}{path}"
         last_exc: Optional[Exception] = None
+        gap = request_budget.interval(self._api_key, path)
+        bucket = request_budget.budget_key(self._api_key, self._base_url, method, path)
+        page = request_budget.page_key(self._api_key, self._base_url, method, path, params, json)
+        # Finance already persists its single-page cursor; never replay a stalled page.
+        replayable = (not path.rstrip("/").endswith("/status")
+                      and path.rstrip("/") != "/api/finance/v1/sales-reports/detailed")
+        cached = await request_budget.read_page(page) if replayable else None
+        if cached is not None:
+            return cached["data"]
 
         for attempt in range(1, _MAX_RETRIES + 1):
+            if gap:
+                while True:
+                    wait = await request_budget.reserve(bucket, gap)
+                    if not wait:
+                        break
+                    if request_budget.in_stream() or (
+                        self._max_retry_wait_seconds is not None and wait > self._max_retry_wait_seconds
+                    ):
+                        raise WBRetryLaterError(method=method, path=path, status=0,
+                                                retry_after_seconds=wait, url=url)
+                    await asyncio.sleep(wait)
             try:
                 async with self._session.request(
                     method, url, params=params, json=json
@@ -188,13 +212,18 @@ class WBClient:
                     rate_ctx = _rate_limit_context(resp)
                     if resp.status in _RETRY_STATUSES:
                         wait = _retry_wait_seconds(resp, attempt)
+                        if resp.status == 429 and gap:
+                            wait = max(wait, gap)
+                            await request_budget.defer(bucket, wait)
                         if rate_ctx:
                             logger.warning(
                                 f"WB rate-limit context for {method} {path}: {rate_ctx}"
                             )
                         if (
-                            self._max_retry_wait_seconds is not None
-                            and wait > self._max_retry_wait_seconds
+                            request_budget.in_stream() or (
+                                self._max_retry_wait_seconds is not None
+                                and wait > self._max_retry_wait_seconds
+                            )
                         ):
                             raise WBRetryLaterError(
                                 method=method,
@@ -241,10 +270,19 @@ class WBClient:
                     resp.raise_for_status()
 
                     # Some WB endpoints return empty body on success
+                    if resp.status == 204:
+                        if replayable:
+                            await request_budget.save_page(page, [])
+                        return []
                     content_type = resp.content_type or ""
                     if "json" in content_type:
-                        return await resp.json()
+                        data = await resp.json()
+                        if replayable:
+                            await request_budget.save_page(page, data)
+                        return data
                     text = await resp.text()
+                    if replayable:
+                        await request_budget.save_page(page, text or {})
                     return text or {}
 
             except (aiohttp.ClientConnectionError, aiohttp.ServerTimeoutError) as exc:
@@ -254,6 +292,9 @@ class WBClient:
                     f"retry {attempt}/{_MAX_RETRIES} in {wait:.1f}s"
                 )
                 last_exc = exc
+                if request_budget.in_stream():
+                    raise WBRetryLaterError(method=method, path=path, status=0,
+                                            retry_after_seconds=max(wait, gap), url=url) from exc
                 await asyncio.sleep(wait)
 
         raise RuntimeError(

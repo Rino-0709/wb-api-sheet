@@ -10,22 +10,14 @@ PostgreSQL instance.
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import os
-import sys
 from contextlib import asynccontextmanager
 from datetime import date
-from pathlib import Path
-from types import ModuleType
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import (
-    AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
@@ -49,66 +41,10 @@ async def _test_get_session():
             raise
 
 
-# ─── Load database.models directly from file (bypass __init__.py) ─────────────
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-_models_path = _PROJECT_ROOT / "database" / "models.py"
-
-# Mock config before loading models (models.py itself doesn't need config,
-# but we set it up for the service import later)
-_mock_settings = MagicMock()
-_mock_settings.fernet_key = MagicMock()
-_mock_settings.fernet_key.get_secret_value = MagicMock(return_value="dGVzdGtleQ==")
-_mock_settings.database_url = "sqlite+aiosqlite://"
-_mock_settings.debug = False
-
-_config_mod = ModuleType("config")
-_config_mod.settings = _mock_settings  # type: ignore
-sys.modules["config"] = _config_mod
-
-# Load models.py directly
-_spec = importlib.util.spec_from_file_location("database.models", _models_path)
-_models_module = importlib.util.module_from_spec(_spec)
-sys.modules["database.models"] = _models_module
-_spec.loader.exec_module(_models_module)  # type: ignore
-
-Base = _models_module.Base
-FinanceDetailedDaily = _models_module.FinanceDetailedDaily
-FinanceFetchLog = _models_module.FinanceFetchLog
-
-# ─── Set up fake database package and submodules in sys.modules ───────────────
-
-# database.engine
-_db_engine_mod = ModuleType("database.engine")
-_db_engine_mod.engine = _test_engine  # type: ignore
-_db_engine_mod.Base = Base  # type: ignore
-
-
-async def _test_create_tables() -> None:
-    async with _test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-_db_engine_mod.create_tables = _test_create_tables  # type: ignore
-sys.modules["database.engine"] = _db_engine_mod
-
-# database.session
-_db_session_mod = ModuleType("database.session")
-_db_session_mod.AsyncSessionLocal = _TestSessionLocal  # type: ignore
-_db_session_mod.get_session = _test_get_session  # type: ignore
-sys.modules["database.session"] = _db_session_mod
-
-# database package
-_db_pkg = ModuleType("database")
-_db_pkg.__path__ = [str(_PROJECT_ROOT / "database")]  # type: ignore
-_db_pkg.__package__ = "database"  # type: ignore
-_db_pkg.engine = _test_engine  # type: ignore
-_db_pkg.Base = Base  # type: ignore
-_db_pkg.create_tables = _test_create_tables  # type: ignore
-_db_pkg.get_session = _test_get_session  # type: ignore
-_db_pkg.AsyncSessionLocal = _TestSessionLocal  # type: ignore
-sys.modules["database"] = _db_pkg
-
-# ─── Now import the service under test ────────────────────────────────────────
-from services.storage.finance_db import FinanceDbService, _normalize_row  # noqa: E402
+# Patch only this service inside the fixture, never replace global sys.modules.
+from database.models import Base, FinanceDetailedDaily
+from services.storage import finance_db as finance_db_module
+from services.storage.finance_db import FinanceDbService, _normalize_row
 
 
 # Monkey-patch replace_period to use plain insert (no PostgreSQL ON CONFLICT)
@@ -153,7 +89,6 @@ async def _replace_period_sqlite(
     return len(payloads)
 
 
-FinanceDbService.replace_period = _replace_period_sqlite  # type: ignore
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -194,13 +129,16 @@ def _make_row(
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def setup_db():
-    """Create tables before each test and drop them after."""
+async def setup_db(monkeypatch):
+    """Create tables before each test and restore scoped mocks afterwards."""
+    monkeypatch.setattr(finance_db_module, "get_session", _test_get_session)
+    monkeypatch.setattr(FinanceDbService, "replace_period", _replace_period_sqlite)
     async with _test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
     async with _test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    await _test_engine.dispose()
 
 
 # ─── Tests ────────────────────────────────────────────────────────────────────

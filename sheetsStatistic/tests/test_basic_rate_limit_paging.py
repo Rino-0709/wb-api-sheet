@@ -28,7 +28,7 @@ def test_orders_backfill_starts_from_newest_day() -> None:
 
 
 @pytest.mark.asyncio
-async def test_orders_backfill_moves_one_day_backwards(monkeypatch) -> None:
+async def test_reduced_orders_metadata_finishes_after_latest_day(monkeypatch) -> None:
     import services.backfill_coordinator as coordinator
 
     progress = ClientSyncProgress(
@@ -69,7 +69,7 @@ async def test_orders_backfill_moves_one_day_backwards(monkeypatch) -> None:
 
     assert changed is True
     assert saved["cursor_date"] == date(2026, 6, 11)
-    assert saved["done"] is False
+    assert saved["done"] is True
     assert saved["checkpoint_extra"]["direction"] == _ORDERS_BACKFILL_DIRECTION
 
 
@@ -167,7 +167,7 @@ async def test_funnel_backfill_uses_one_day_at_start_boundary(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_funnel_backfill_partial_result_advances_only_one_day(monkeypatch) -> None:
+async def test_funnel_partial_pair_keeps_cursor_until_complete(monkeypatch) -> None:
     import services.backfill_coordinator as coordinator
 
     progress = ClientSyncProgress(
@@ -208,7 +208,7 @@ async def test_funnel_backfill_partial_result_advances_only_one_day(monkeypatch)
     )
 
     assert changed is True
-    assert saved["cursor_date"] == date(2026, 6, 11)
+    assert saved["cursor_date"] == date(2026, 6, 12)
     assert saved["done"] is False
 
 

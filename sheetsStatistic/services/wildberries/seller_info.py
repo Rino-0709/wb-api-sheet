@@ -16,14 +16,15 @@ import json
 import time
 from pathlib import Path
 
-import aiohttp
 from loguru import logger
 
 from config import settings
+from services.wildberries.client import WBClient
+from services.wildberries.request_budget import interval
 
 
 _SELLER_INFO_TTL_SECONDS = 24 * 60 * 60.0
-_SELLER_INFO_MIN_INTERVAL_SECONDS = 60.0
+_SELLER_INFO_MIN_INTERVAL_SECONDS = 86400.0
 _SELLER_INFO_CACHE: dict[str, tuple[float, dict]] = {}
 _SELLER_INFO_LOCKS: dict[str, asyncio.Lock] = {}
 _SELLER_INFO_CACHE_PATH = Path(__file__).resolve().parents[2] / ".cache" / "seller_info.json"
@@ -45,7 +46,6 @@ class SellerInfoService:
             if cached is None:
                 if self._recent_attempt():
                     raise RuntimeError("WB identity check is rate limited; retry later")
-                self._write_last_attempt()
                 cached = await self._fetch_remote()
                 if not str(cached.get("sid") or "").strip():
                     raise ValueError("WB did not return seller identity")
@@ -71,7 +71,7 @@ class SellerInfoService:
                 stale = self._get_cached(allow_stale=True)
                 if stale is not None:
                     return stale
-                logger.warning("SellerInfoService: seller-info skipped because the 1/min limit window is still active")
+                logger.warning("SellerInfoService: seller-info skipped because the seller-info limit window is still active")
                 return {}
 
             try:
@@ -154,7 +154,7 @@ class SellerInfoService:
         attempt_ts = float(item.get("attempt_ts", 0) or 0)
         next_allowed_at = float(item.get("next_allowed_at", 0) or 0)
         return (
-            (time.time() - attempt_ts) < _SELLER_INFO_MIN_INTERVAL_SECONDS
+            (time.time() - attempt_ts) < interval(self._api_key, self._PATH)
             or time.time() < next_allowed_at
         )
 
@@ -205,29 +205,9 @@ class SellerInfoService:
             return None
 
     async def _fetch_remote(self) -> dict:
-        url = f"{settings.wb_common_base_url.rstrip('/')}{self._PATH}"
-        timeout = aiohttp.ClientTimeout(total=30)
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Accept": "application/json",
-        }
-        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            async with session.get(url) as resp:
-                if resp.status == 429:
-                    retry_after = resp.headers.get("X-Ratelimit-Retry")
-                    retry_after_seconds: float | None = None
-                    try:
-                        retry_after_seconds = float(retry_after) if retry_after else None
-                    except ValueError:
-                        retry_after_seconds = None
-                    self._write_rate_limit_deadline(retry_after_seconds)
-                    logger.warning(
-                        f"SellerInfoService: 429 from seller-info, retry after {retry_after or 'unknown'}s"
-                    )
-                    raise RuntimeError("seller-info rate limited")
-                resp.raise_for_status()
-                data = await resp.json()
-                if not isinstance(data, dict):
-                    logger.warning(f"SellerInfoService: unexpected response type {type(data)}")
-                    return {}
-                return data
+        async with WBClient(self._api_key, settings.wb_common_base_url,
+                            max_retry_wait_seconds=0) as client:
+            data = await client.get(self._PATH)
+            if not isinstance(data, dict):
+                raise ValueError("WB returned malformed seller identity")
+            return data

@@ -71,7 +71,7 @@ def _token_with_account_type(account_type: int) -> str:
     return "header." + payload + ".signature"
 
 
-_PERSONAL_API_KEY = _token_with_account_type(0)
+_PERSONAL_API_KEY = _token_with_account_type(3)
 _BASIC_API_KEY = _token_with_account_type(1)
 
 
@@ -384,9 +384,10 @@ class TestFinanceDetailedServiceFetch:
         assert mock_post.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_fetch_stops_on_cursor_stall(self):
-        """If the cursor doesn't advance, the service stops to prevent infinite loops."""
-        service = FinanceDetailedService(_PERSONAL_API_KEY, max_retry_wait_seconds=60.0)
+    @pytest.mark.parametrize("api_key", [_PERSONAL_API_KEY, _BASIC_API_KEY])
+    async def test_fetch_stops_on_cursor_stall(self, api_key):
+        """A stalled page must not be accepted as a completed report."""
+        service = FinanceDetailedService(api_key, max_retry_wait_seconds=60.0)
 
         # Return rows where rrdId doesn't advance
         stalled_rows = [{"rrdId": 100, "nmId": 1, "sellerOperName": "Продажа"}]
@@ -402,15 +403,12 @@ class TestFinanceDetailedServiceFetch:
             mock_instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = mock_instance
 
-            result = await service.fetch(
-                date_from=date(2026, 5, 1),
-                date_to=date(2026, 5, 5),
-                start_rrd_id=100,  # same as the row's rrdId
-            )
-
-        assert result.completed is True
-        assert len(result.rows) == 1
-        assert result.last_rrd_id == 100
+            with pytest.raises(RuntimeError, match="cursor did not advance"):
+                await service.fetch(
+                    date_from=date(2026, 5, 1),
+                    date_to=date(2026, 5, 5),
+                    start_rrd_id=100,
+                )
 
     @pytest.mark.asyncio
     async def test_fetch_invalid_period_raises(self):

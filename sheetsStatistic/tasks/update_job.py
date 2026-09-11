@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any, Optional
 
 from loguru import logger
@@ -35,7 +35,6 @@ from database.models import (
 from database.session import get_session
 from services.backfill_coordinator import (
     prepare_client_background_streams,
-    run_client_backfill_tick,
 )
 from services.client_tasks import track_client_task, is_client_paused
 from services.runtime_state import ClientRuntimeService
@@ -56,7 +55,6 @@ from services.wildberries.client import WBRetryLaterError
 from services.wildberries.orders import OrdersService
 from services.wildberries.sales import SalesService
 from services.wildberries.schemas import FunnelRow
-from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
 from utils.date_utils import fmt_date, msk_yesterday, utc_now
 from utils.encryption import decrypt_key
 
@@ -77,8 +75,10 @@ async def run_data_collection_for_user(cabinet_id: int) -> None:
     """Start/continue the WB data collection phase for one active client."""
     if is_client_paused(cabinet_id):
         return
+    from services.backfill_coordinator import _CLIENT_TICK_LOCKS
     async with track_client_task(cabinet_id):
-        await _run_data_collection_for_user(cabinet_id)
+        async with _CLIENT_TICK_LOCKS.setdefault(cabinet_id, asyncio.Lock()):
+            await _run_data_collection_for_user(cabinet_id)
 
 
 async def _run_data_collection_for_user(cabinet_id: int) -> None:
@@ -108,6 +108,9 @@ async def _run_data_collection_for_user(cabinet_id: int) -> None:
             cabinet_id=cabinet_id,
             is_active=True,
         )
+        if client.status == ClientStatus.BACKFILLING:
+            logger.info("Nightly collection deferred: initial load owns cabinet {}", cabinet_id)
+            return
         await runtime.upsert_client_secret(
             session,
             client_id=client.id,
@@ -132,7 +135,7 @@ async def _run_data_collection_for_user(cabinet_id: int) -> None:
         date_from=date_from,
         date_to=date_to,
     )
-    await run_client_backfill_tick(cabinet_id)
+    # The minute dispatcher continues queued streams after this lock is released.
     logger.info(f"=== Nightly data collection queued for cabinet_id={cabinet_id} ===")
 
 
@@ -147,8 +150,16 @@ async def run_update_for_user(cabinet_id: int) -> None:
     """Entry point for one user update. Never lets scheduler crash."""
     if is_client_paused(cabinet_id):
         return
+    from services.backfill_coordinator import _CLIENT_SHEET_LOCKS
     async with track_client_task(cabinet_id):
-        await _run_update_for_user(cabinet_id)
+        async with get_session() as session:
+            client = await ClientRuntimeService().get_client_by_cabinet(session, cabinet_id)
+            if client is None or client.status == ClientStatus.BACKFILLING:
+                logger.info("Nightly rebuild deferred: cabinet {} is still backfilling", cabinet_id)
+                return
+            client_id = client.id
+        async with _CLIENT_SHEET_LOCKS.setdefault(client_id, asyncio.Lock()):
+            await _run_update_for_user(cabinet_id)
 
 
 async def _run_update_for_user(cabinet_id: int) -> None:
@@ -415,11 +426,12 @@ async def _do_update(cabinet_id: int, log_id: int) -> None:
                     fmt_date(pending_target_dates[-1]),
                 )
             for target_date in pending_target_dates:
-                await _ensure_target_funnel_data(
-                    spreadsheet_id=spreadsheet_id,
-                    wb_api_key=wb_api_key,
-                    target_date=target_date,
-                )
+                if not settings.reduced_service_mode:
+                    await _ensure_target_funnel_data(
+                        spreadsheet_id=spreadsheet_id,
+                        wb_api_key=wb_api_key,
+                        target_date=target_date,
+                    )
                 await builder.daily_update(
                     spreadsheet_id=spreadsheet_id,
                     wb_api_key=wb_api_key,
@@ -565,7 +577,6 @@ async def _run_initial_fill_progressive(
     builder: MasterSheetBuilder,
 ) -> date:
     date_from, target_date = await builder._read_date_config(spreadsheet_id)
-    is_basic_token = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
     logger.info(
         "initial_fill_progressive: bootstrap raw caches from "
         f"{fmt_date(date_from)} to {fmt_date(target_date)} for cabinet_id={cabinet_id}"

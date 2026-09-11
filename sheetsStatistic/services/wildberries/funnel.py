@@ -16,8 +16,6 @@ and both statistic blocks are parsed into separate daily rows.
 
 from __future__ import annotations
 
-import asyncio
-import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -26,32 +24,7 @@ from loguru import logger
 from config import settings
 from services.wildberries.client import WBClient
 from services.wildberries.schemas import FunnelRow
-from services.wildberries.token_tier import (
-    WB_TOKEN_BASIC,
-    detect_wb_token_tier,
-)
 from utils.date_utils import fmt_date
-
-
-class _RateLimiter:
-    """
-    Smooth rate limiter for the analytics endpoint.
-
-    With burst=3 and interval=60, requests are spaced at 20-second intervals,
-    matching the documented 3 requests per minute limit.
-    """
-
-    def __init__(self, burst: int = 3, interval: float = 60.0) -> None:
-        self._gap = interval / burst
-        self._lock = asyncio.Lock()
-        self._ready_at: float = 0.0
-
-    async def acquire(self) -> None:
-        async with self._lock:
-            now = time.monotonic()
-            if now < self._ready_at:
-                await asyncio.sleep(self._ready_at - now)
-            self._ready_at = max(time.monotonic(), self._ready_at) + self._gap
 
 
 class FunnelService:
@@ -81,7 +54,6 @@ class FunnelService:
             f"{fmt_date(date_from)} -> {fmt_date(date_to)}"
         )
 
-        limiter = self._build_rate_limiter()
         all_rows: list[FunnelRow] = []
         days = [date_from + timedelta(days=i) for i in range(total_days)]
 
@@ -96,7 +68,7 @@ class FunnelService:
                 if remaining >= 2:
                     older_day = days[i]
                     newer_day = days[i + 1]
-                    rows_by_day = await self._fetch_day_pair(client, older_day, newer_day, limiter)
+                    rows_by_day = await self._fetch_day_pair(client, older_day, newer_day)
                     for day in (older_day, newer_day):
                         rows = rows_by_day.get(day, [])
                         self._log_day_result(day, rows, all_rows)
@@ -108,7 +80,7 @@ class FunnelService:
                     continue
 
                 day = days[i]
-                rows = await self._fetch_one_day(client, day, limiter)
+                rows = await self._fetch_one_day(client, day)
                 self._log_day_result(day, rows, all_rows)
                 if rows:
                     all_rows.extend(rows)
@@ -118,14 +90,6 @@ class FunnelService:
 
         logger.info(f"Funnel: total {len(all_rows)} rows fetched")
         return all_rows
-
-    def _build_rate_limiter(self) -> _RateLimiter:
-        token_tier = detect_wb_token_tier(self._api_key)
-        if token_tier == WB_TOKEN_BASIC:
-            # For Basic tokens we must stay within 2 req/hour and keep
-            # a sustained 30-minute gap between calls.
-            return _RateLimiter(burst=1, interval=30.0 * 60.0)
-        return _RateLimiter(burst=3, interval=60.0)
 
     @staticmethod
     def _log_day_result(day: date, rows: list[FunnelRow], all_rows: list[FunnelRow]) -> None:
@@ -145,7 +109,6 @@ class FunnelService:
         client: WBClient,
         older_day: date,
         newer_day: date,
-        limiter: _RateLimiter,
     ) -> dict[date, list[FunnelRow]]:
         """Fetch two neighbouring days using selected=newer and past=older."""
         older_str = fmt_date(older_day)
@@ -173,7 +136,7 @@ class FunnelService:
                 "nmIds": [],
             }
 
-            await limiter.acquire()
+            # WBClient enforces a durable quota, including retries and page replays.
             response: Any = await client.post(self._PATH, json=payload)
 
             items = self._extract_items(response)
@@ -200,7 +163,6 @@ class FunnelService:
         self,
         client: WBClient,
         day: date,
-        limiter: _RateLimiter,
     ) -> list[FunnelRow]:
         """Fetch all product rows for a single day with offset pagination."""
         date_str = fmt_date(day)
@@ -226,7 +188,7 @@ class FunnelService:
                 "nmIds": [],
             }
 
-            await limiter.acquire()
+            # WBClient enforces a durable quota, including retries and page replays.
             response: Any = await client.post(self._PATH, json=payload)
 
             items = self._extract_items(response)

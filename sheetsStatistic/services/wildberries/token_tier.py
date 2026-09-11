@@ -31,7 +31,5 @@ def detect_wb_token_tier(api_key: str) -> str:
     except Exception:
         return WB_TOKEN_BASIC
 
-    account_type = payload.get("acc")
-    if str(account_type).strip() == "1":
-        return WB_TOKEN_BASIC
-    return WB_TOKEN_PERSONAL
+    account_type = payload.get("acc") if isinstance(payload, dict) else None
+    return WB_TOKEN_PERSONAL if str(account_type).strip() in {"3", "4"} else WB_TOKEN_BASIC

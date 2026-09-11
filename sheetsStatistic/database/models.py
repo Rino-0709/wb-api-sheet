@@ -37,6 +37,19 @@ class Base(DeclarativeBase):
     """Declarative base for sheetsStatistic models."""
 
 
+class WBRequestBudget(Base):
+    __tablename__ = "wb_request_budget"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    next_allowed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WBRequestPage(Base):
+    __tablename__ = "wb_request_page"
+    scope: Mapped[str] = mapped_column(String(200), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 def _enum_values(enum_cls: type[enum.Enum]) -> list[str]:
     return [member.value for member in enum_cls]
 

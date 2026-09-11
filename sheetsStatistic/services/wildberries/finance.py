@@ -299,7 +299,9 @@ class FinanceDetailedService:
 
             page += 1
 
-            if not isinstance(response, list) or not response:
+            if not isinstance(response, list):
+                raise RuntimeError("Finance API returned a non-list page")
+            if not response:
                 logger.info(
                     "finance_fetch_result",
                     extra={
@@ -321,9 +323,11 @@ class FinanceDetailedService:
                     completed=True,
                 )
 
-            rows.extend(response)
             last_row = response[-1]
             next_cursor = int(last_row.get("rrdId") or 0)
+            if next_cursor <= cursor:
+                raise RuntimeError("Finance API cursor did not advance")
+            rows.extend(response)
 
             logger.info(
                 "finance_fetch_result",
@@ -361,23 +365,4 @@ class FinanceDetailedService:
                     stopped_reason="basic-pagination",
                 )
 
-            if next_cursor <= cursor:
-                logger.warning(
-                    "finance_fetch_cursor_stall",
-                    extra={
-                        "event": "finance_fetch_cursor_stall",
-                        "status": "failed",
-                        "window_from": _iso_date(date_from),
-                        "window_to": _iso_date(date_to),
-                        "rrd_id": cursor,
-                        "next_rrd_id": next_cursor,
-                        "page": page,
-                    },
-                )
-                return _FinanceWindowResult(
-                    rows=rows,
-                    pages=page,
-                    last_rrd_id=cursor,
-                    completed=True,
-                )
             cursor = next_cursor

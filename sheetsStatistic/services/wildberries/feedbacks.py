@@ -4,12 +4,10 @@ Fetches latest Wildberries feedbacks per SKU.
 Endpoint:
   GET /api/v1/feedbacks
 
-Rate limit from user docs:
-  3 requests / second
-  333 ms interval
-  burst 6
-
-We use a conservative sequential limiter with a 0.34 s gap between calls.
+Basic tokens: 5 requests/hour, 12-minute interval, burst 1.
+Personal/Service: 3 requests/second, 333 ms interval, burst 6.
+WBClient enforces durable seller quotas. The local 0.34 s gap is only an
+additional conservative spacing for the multi-SKU convenience method.
 """
 
 from __future__ import annotations
