@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from config import settings
 
 from services.storage.feedbacks_db import FeedbacksDbService
 from services.storage.funnel_db import FunnelDbService
@@ -12,6 +13,8 @@ async def sync_feedbacks_to_db(
     spreadsheet_id: str,
     wb_api_key: str,
 ) -> None:
+    if not settings.enable_feedbacks_sync:
+        return
     db = FeedbacksDbService()
     await db.ensure_tables()
     articles = await FunnelDbService().get_unique_articles(spreadsheet_id)
@@ -29,6 +32,8 @@ async def sync_feedbacks_chunk_to_db(
     latest_per_nm: int = 10,
     max_retry_wait_seconds: float | None = 10.0,
 ) -> dict[str, int]:
+    if not settings.enable_feedbacks_sync:
+        return {"processed_nm_ids": 0, "rows": 0, "total_nm_ids": 0}
     db = FeedbacksDbService()
     await db.ensure_tables()
     articles = await FunnelDbService().get_unique_articles(spreadsheet_id)
@@ -70,6 +75,8 @@ async def sync_feedbacks_status_to_db(
     max_retry_wait_seconds: float | None = 10.0,
 ) -> dict[str, int]:
     """Fetch one status for one SKU and preserve progress between Basic-token calls."""
+    if not settings.enable_feedbacks_sync:
+        return {"processed_nm_ids": 0, "rows": 0, "total_nm_ids": 0}
     db = FeedbacksDbService()
     await db.ensure_tables()
     articles = await FunnelDbService().get_unique_articles(spreadsheet_id)

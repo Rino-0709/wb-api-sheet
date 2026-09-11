@@ -120,6 +120,7 @@ class Settings(BaseSettings):
     wb_analytics_base_url: str = "https://seller-analytics-api.wildberries.ru"
     wb_advert_base_url: str = "https://advert-api.wildberries.ru"
     wb_feedbacks_base_url: str = "https://feedbacks-api.wildberries.ru"
+    enable_feedbacks_sync: bool = False
     wb_common_base_url: str = "https://common-api.wildberries.ru"
     # How many days of history to fetch on first sync
     wb_history_days: int = 90

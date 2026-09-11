@@ -144,7 +144,7 @@ def _required_streams() -> tuple[str, ...]:
             STREAM_ADS,
             STREAM_WAREHOUSE,
             STREAM_FINANCE_DETAILED,
-            STREAM_FEEDBACKS,
+            *((STREAM_FEEDBACKS,) if settings.enable_feedbacks_sync else ()),
         )
     return (
         STREAM_ORDERS_RAW,
@@ -154,7 +154,7 @@ def _required_streams() -> tuple[str, ...]:
         STREAM_WAREHOUSE,
         STREAM_FINANCE_DETAILED,
         STREAM_PAID_STORAGE,
-        STREAM_FEEDBACKS,
+        *((STREAM_FEEDBACKS,) if settings.enable_feedbacks_sync else ()),
     )
 
 
@@ -642,7 +642,8 @@ def _stream_specs() -> tuple[_StreamSpec, ...]:
             _StreamSpec(STREAM_ADS, 60 * 60, _process_ads),
             _StreamSpec(STREAM_WAREHOUSE, 15 * 60, _process_warehouse),
             _StreamSpec(STREAM_FINANCE_DETAILED, 12 * 60 * 60, _process_finance_detailed),
-            _StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),
+            *((_StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),)
+              if settings.enable_feedbacks_sync else ()),
         )
     return (
         _StreamSpec(STREAM_ORDERS_RAW, 3 * 60 * 60, _process_orders_raw),
@@ -652,7 +653,8 @@ def _stream_specs() -> tuple[_StreamSpec, ...]:
         _StreamSpec(STREAM_WAREHOUSE, 15 * 60, _process_warehouse),
         _StreamSpec(STREAM_FINANCE_DETAILED, 12 * 60 * 60, _process_finance_detailed),
         _StreamSpec(STREAM_PAID_STORAGE, 60 * 60, _process_paid_storage),
-        _StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),
+        *((_StreamSpec(STREAM_FEEDBACKS, 24 * 60, _process_feedbacks),)
+          if settings.enable_feedbacks_sync else ()),
     )
 
 

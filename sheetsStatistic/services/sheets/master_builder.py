@@ -6973,8 +6973,8 @@ class MasterSheetBuilder:
         # Finance detailed is synced once per nightly run in tasks.update_job
         # before sheet rebuilds start. Builders below must use only DB/cache.
 
-        if skip_external_sync:
-            logger.info("daily_update: feedbacks sync skipped by caller")
+        if skip_external_sync or not settings.enable_feedbacks_sync:
+            logger.info("daily_update: feedbacks sync disabled or skipped by caller")
         elif not settings.reduced_service_mode:
             # Feedbacks
             try:

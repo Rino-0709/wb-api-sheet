@@ -35,6 +35,8 @@ adv/v3/fullstats: 1/hour, 1 hour; batches up to 50 campaigns.
 warehouse_remains create/status/download: EACH 4/hour, 15 minutes.
 finance detailed: 2/24 hours, 12 hours; Basic snapshots do not paginate.
 feedbacks: 5/hour, 12 minutes.
+Feedback collection is currently disabled (ENABLE_FEEDBACKS_SYNC=false).
+Its code, stored data and quotas are retained for optional future re-enabling.
 seller-info: 1/24 hours, 24 hours.
 
 Supplied Personal / Service / Basic-with-secret allowances
