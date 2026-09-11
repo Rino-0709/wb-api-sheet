@@ -2,6 +2,8 @@
 Description=Restricted SSH tunnel to WB worker and database
 Wants=network-online.target
 After=network-online.target
+Requires=wb-tunnel-firewall.service
+After=wb-tunnel-firewall.service
 StartLimitIntervalSec=0
 
 [Service]

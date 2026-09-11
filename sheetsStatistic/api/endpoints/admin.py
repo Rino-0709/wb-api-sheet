@@ -24,7 +24,7 @@ from loguru import logger
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from api.deps import verify_api_key
+from api.deps import verify_admin_api_key
 from api.endpoints.sheets import _owned_cabinet
 from config import settings
 from database.models import UpdateLog, UpdateStatus, UserSheet
@@ -37,7 +37,7 @@ from utils.date_utils import utc_now
 router = APIRouter(
     prefix="/api/v1/admin",
     tags=["Admin"],
-    dependencies=[Depends(verify_api_key)],
+    dependencies=[Depends(verify_admin_api_key)],
 )
 
 

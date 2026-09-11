@@ -1,0 +1,12 @@
+[Unit]
+Description=Restrict local access to bot SSH tunnel ports
+After=ufw.service
+Before=wb-worker-tunnel.service wb-client-bot.service wb-admin-bot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wbstatistic/deployment/bots/restrict-local-tunnel.py
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

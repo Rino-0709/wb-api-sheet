@@ -87,6 +87,8 @@ class Settings(BaseSettings):
 
     # ── API auth (shared secret used by telegramBot → sheetsStatistic) ────────
     api_key: SecretStr = SecretStr("secret")
+    client_bot_api_key: SecretStr = SecretStr("")
+    admin_bot_api_key: SecretStr = SecretStr("")
     # Temporary compatibility window after rotating the formerly shared Apps
     # Script key. It is accepted only by spreadsheet-scoped endpoints.
     legacy_sheet_api_key: SecretStr = SecretStr("")

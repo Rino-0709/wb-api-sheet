@@ -23,7 +23,8 @@ async def check_database():
 if __name__ == "__main__":
     asyncio.run(check_database())
     request = urllib.request.Request(
-        settings.backend_url + "/api/v1/admin/stats",
+        settings.backend_url + ("/api/v1/admin/stats" if Path.cwd().name == "adminTelegramBot"
+                                else "/api/v1/sheets/cabinets/0"),
         headers={"X-API-Key": settings.backend_api_key.get_secret_value()},
     )
     with urllib.request.urlopen(request, timeout=20) as response:

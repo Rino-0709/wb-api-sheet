@@ -34,6 +34,42 @@ Its separate SSH key is in `/etc/wbstatistic/tunnel_key`, readable only by
 On the worker, the authorized key is restricted to the bot source IP and these
 two destination ports, with no interactive shell or arbitrary command access.
 
+## Access isolation (2026-09-11)
+
+- RU SSH additionally uses `20-tunnel-restrictions.conf`: local TCP forwarding
+  to the two approved ports only; no reverse/socket forwarding or SSH sessions.
+- `wb-tunnel-firewall.service` on NL atomically configures a separate iptables
+  chain. Only `wbclient`, `wbadmin` and root may connect to 15432/18000. The tunnel
+  requires this service before startup. UFW reload preservation was tested.
+- Each bot has a separate non-owner PostgreSQL role, `wb_bot_client` and
+  `wb_bot_admin`, limited to explicit runtime tables. Neither can create schema
+  objects/temp tables, manage roles, replicate or read the analytics tables.
+  Worker migrations must create new tables and explicitly grant required rights
+  before bot upgrades; bot startup is not a privileged migration mechanism.
+- Worker `CLIENT_BOT_API_KEY` and `ADMIN_BOT_API_KEY` are distinct. Client keys
+  cannot access `/api/v1/admin/*`; the master sheet-signing key is not accepted
+  for bot API authentication when scoped credentials are configured.
+- Local root recovery directory also contains `bot-scoped-access.json` with the
+  current bot credentials. Earlier `bots-provision.json` is only the initial
+  bootstrap artifact: reapply scoped credentials before starting restored bots.
+
+Provision existing installations with `provision-scoped-access.py` on RU, then
+pass its root-only `/root/wb-bot-scoped-access.json` to `apply-scoped-access.py`
+on NL over SSH. Save it locally outside Git. Apply the matching backend code
+and restart both bots and worker together. Never rotate the sheet-signing key
+as part of this process, since copied sheets depend on it.
+`verify-isolation.py` checks live DB/API restrictions as each bot UID.
+
+Operational admin SSH remains key-only but is not IP-allowlisted to avoid
+locking out a changing home IP. Root/provider access is still trusted. A stolen
+bot process or its credentials can access the runtime records/API operations
+granted to that bot; this is not per-client row-level isolation or a guarantee
+against disclosure. Admin Telegram access still supports username allowlisting;
+prefer confirmed numeric Telegram IDs in a separate reviewed change.
+
+Reference semantics: [OpenSSH Match/forwarding](https://man.openbsd.org/sshd_config)
+and [PostgreSQL grants](https://www.postgresql.org/docs/16/sql-grant.html).
+
 ## Deployment
 
 Release archives contain tracked `telegramBot` and `adminTelegramBot` only,

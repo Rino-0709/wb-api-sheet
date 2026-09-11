@@ -2,7 +2,8 @@
 FastAPI dependencies — API key authentication.
 
 The telegramBot calls sheetsStatistic with X-API-Key header.
-The key must match API_KEY in .env.
+Production bot credentials are separate from the spreadsheet signing key.
+Legacy API_KEY authentication applies only when neither bot key is configured.
 """
 
 from __future__ import annotations
@@ -37,11 +38,23 @@ _EXPENSIVE_SHEET_PATHS = {
 
 
 async def verify_api_key(api_key: str = Security(_api_key_header)) -> str:
-    if not hmac.compare_digest(api_key, settings.api_key.get_secret_value()):
+    keys = [settings.client_bot_api_key.get_secret_value(), settings.admin_bot_api_key.get_secret_value()]
+    if not any(keys):
+        keys = [settings.api_key.get_secret_value()]
+    if not any(key and hmac.compare_digest(api_key.encode(), key.encode()) for key in keys):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid API key",
         )
+    return api_key
+
+
+async def verify_admin_api_key(api_key: str = Security(_api_key_header)) -> str:
+    key = settings.admin_bot_api_key.get_secret_value()
+    if not key and not settings.client_bot_api_key.get_secret_value():
+        key = settings.api_key.get_secret_value()
+    if not key or not hmac.compare_digest(api_key.encode(), key.encode()):
+        raise HTTPException(status_code=403, detail="Invalid admin API key")
     return api_key
 
 

@@ -26,6 +26,9 @@
   persistent SSH tunnel. Public HTTPS for Apps Script is still pending.
 - Local recovery files are in `C:\Users\spehl\WBStatistic-Access`, outside Git.
 - The bot host retains one encrypted DB backup; its decryption key is not there.
+- Bots use separate non-owner DB roles and scoped API keys. See the access
+  isolation section in `deployment/bots/README.md`; do not restore shared worker
+  DB credentials or the sheet-signing key into bot configuration.
 - Other IP addresses and credentials found in historical files are obsolete and must
   not be used for SSH, deployment, database access, or service configuration.
 - Before any remote action, obtain the new target from the user and verify its
