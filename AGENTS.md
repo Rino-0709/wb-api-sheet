@@ -29,6 +29,9 @@
 - Bots use separate non-owner DB roles and scoped API keys. See the access
   isolation section in `deployment/bots/README.md`; do not restore shared worker
   DB credentials or the sheet-signing key into bot configuration.
+- Grafana runs on RU behind HTTPS at `https://77.91.115.226/`; only monitoring
+  is public, not the worker API. See `monitoring/README.md` for IP certificate
+  renewal, restricted bot metrics SSH and root-only local recovery credentials.
 - Other IP addresses and credentials found in historical files are obsolete and must
   not be used for SSH, deployment, database access, or service configuration.
 - Before any remote action, obtain the new target from the user and verify its

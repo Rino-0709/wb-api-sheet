@@ -4,11 +4,12 @@ from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message
+from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from sqlalchemy import select
 
 from database.models import AdminContact, AdminContactPlatform
 from database.session import get_session
+from config import settings
 
 router = Router(name="start")
 
@@ -29,6 +30,7 @@ HELP_TEXT = (
     "<code>/job &lt;id&gt;</code> — детали + кнопка Retry для упавших\n\n"
     "<u>Алёрты и здоровье:</u>\n"
     "<code>/health</code> — статусы worker и сервисов\n"
+    "<code>/grafana</code> — открыть мониторинг\n"
     "<code>/events</code> — последние админ-события\n"
     "<code>/summary</code> — сводка за сутки сейчас\n"
     "<code>/snoozes</code> — список замьюченных типов алёртов\n"
@@ -68,10 +70,29 @@ async def cmd_start(message: Message) -> None:
     await message.answer(
         "Админ-бот подключён.\n\n" + HELP_TEXT,
         parse_mode="HTML",
+        reply_markup=monitoring_keyboard(),
     )
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await _upsert_admin_contact(message)
-    await message.answer(HELP_TEXT, parse_mode="HTML")
+    await message.answer(HELP_TEXT, parse_mode="HTML", reply_markup=monitoring_keyboard())
+
+
+def monitoring_keyboard() -> InlineKeyboardMarkup | None:
+    if not settings.grafana_url.startswith("https://"):
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Открыть Grafana", url=settings.grafana_url),
+    ]])
+
+
+@router.message(Command("grafana"))
+async def cmd_grafana(message: Message) -> None:
+    keyboard = monitoring_keyboard()
+    await message.answer(
+        "Мониторинг серверов и ботов. Для входа нужен отдельный аккаунт Grafana."
+        if keyboard else "Ссылка на Grafana пока не настроена.",
+        reply_markup=keyboard,
+    )

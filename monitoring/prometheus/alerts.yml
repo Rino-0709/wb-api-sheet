@@ -5,8 +5,10 @@ groups:
         expr: |
           absent(namedprocess_namegroup_num_procs{groupname="sheets-worker"})
           or absent(namedprocess_namegroup_num_procs{groupname="postgres"})
-          or absent(wb_remote_bot_up{service="wb-prime-seller-rnp-bot",groupname="free-telegram-bot"})
-          or wb_remote_bot_up{service="wb-prime-seller-rnp-bot",groupname="free-telegram-bot"} != 1
+          or absent(wb_remote_bot_up{service="wb-client-bot"})
+          or absent(wb_remote_bot_up{service="wb-admin-bot"})
+          or wb_remote_bot_up != 1
+          or time() - wb_remote_bot_scrape_timestamp_seconds > 180
         for: 2m
         labels:
           severity: critical

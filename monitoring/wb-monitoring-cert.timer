@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Grafana certificate renewal every six hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=wb-monitoring-cert.service
+
+[Install]
+WantedBy=timers.target

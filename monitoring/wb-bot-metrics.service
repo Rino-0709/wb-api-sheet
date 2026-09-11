@@ -1,0 +1,8 @@
+[Unit]
+Description=Collect fixed bot health counters over restricted SSH
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/wbstatistic/monitoring/scripts/collect-bots.py
+TimeoutStartSec=30

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh bot monitoring every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=wb-bot-metrics.service
+
+[Install]
+WantedBy=timers.target

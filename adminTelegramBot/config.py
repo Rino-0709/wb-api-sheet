@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     event_poll_interval_seconds: int = 5
     health_check_interval_seconds: int = 30
     health_check_urls: str = ""
+    grafana_url: str = ""
 
     debug: bool = False
     log_level: str = "INFO"

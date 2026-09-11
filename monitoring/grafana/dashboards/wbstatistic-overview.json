@@ -54,8 +54,8 @@
           "refId": "A"
         },
         {
-          "expr": "wb_remote_bot_up{service=\"wb-prime-seller-rnp-bot\",groupname=\"free-telegram-bot\"}",
-          "legendFormat": "free telegram bot",
+          "expr": "wb_remote_bot_up",
+          "legendFormat": "{{service}}",
           "refId": "B"
         }
       ],
@@ -310,7 +310,7 @@
       },
       "targets": [
         {
-          "expr": "namedprocess_namegroup_memory_bytes{memtype=\"resident\"} or wb_remote_bot_memory_bytes{service=\"wb-prime-seller-rnp-bot\",groupname=\"free-telegram-bot\"}",
+          "expr": "namedprocess_namegroup_memory_bytes{memtype=\"resident\"} or wb_remote_bot_memory_bytes",
           "legendFormat": "{{groupname}}",
           "refId": "A"
         }
@@ -332,7 +332,7 @@
       },
       "targets": [
         {
-          "expr": "rate(namedprocess_namegroup_cpu_seconds_total[5m]) or (wb_remote_bot_cpu_percent{service=\"wb-prime-seller-rnp-bot\",groupname=\"free-telegram-bot\"} / 100)",
+          "expr": "rate(namedprocess_namegroup_cpu_seconds_total[5m]) or rate(wb_remote_bot_cpu_seconds_total[5m])",
           "legendFormat": "{{groupname}}",
           "refId": "A"
         }
