@@ -2,7 +2,8 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,10 @@ class SchedulerBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await cabinet_fixture.CabinetFlowTests.asyncSetUp(self)
         p = patch.object(budget, "get_session", self.session)
+        self.patches.append(p)
+        p.start()
+        p = patch.object(coordinator.nightly_window, "now_msk",
+                         return_value=datetime(2026, 9, 11, 2, tzinfo=ZoneInfo("Europe/Moscow")))
         self.patches.append(p)
         p.start()
         coordinator._CLIENT_TICK_LOCKS.clear()

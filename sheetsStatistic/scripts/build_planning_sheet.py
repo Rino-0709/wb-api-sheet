@@ -142,8 +142,7 @@ class PlanningRow:
 
 
 async def _run_sync(func):
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, func)
+    return await asyncio.to_thread(func)
 
 
 def _target_row_count(data_row_count: int) -> int:

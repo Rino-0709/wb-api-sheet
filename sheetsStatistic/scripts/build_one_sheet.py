@@ -50,8 +50,7 @@ _CLR_INPUT  = {"red": 1.0,   "green": 0.6,   "blue": 0.0}     # #FF9900
 
 
 async def _run(func):
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, func)
+    return await asyncio.to_thread(func)
 
 
 # ── sheet creation ─────────────────────────────────────────────────────────────

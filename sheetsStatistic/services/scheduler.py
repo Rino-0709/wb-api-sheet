@@ -16,6 +16,7 @@ from loguru import logger
 from sqlalchemy import select
 
 from config import settings
+from services.nightly_window import START_MINUTE, END_MINUTE, run_job
 from database.models import AdminEventLevel, AdminEventType, ClientAccount, UserSheet, WorkerNode
 from database.session import get_session
 from services.alerts import raise_admin_alert
@@ -23,9 +24,9 @@ from services.backfill_coordinator import run_backfill_tick
 from tasks.finance_nightly import run_weekly_finance_for_test_client, run_weekly_finance_for_user
 from tasks.update_job import (
     run_data_collection_for_test_client,
-    run_data_collection_for_user,
+    run_nightly_data_collection_for_user,
     run_update_for_test_client,
-    run_update_for_user,
+    run_nightly_update_for_user,
 )
 from tasks.wb_tariffs_nightly import run_wb_tariffs_nightly
 
@@ -93,6 +94,13 @@ def _base_minute() -> int:
 
 def _batch_offset_minutes(batch_index: int) -> int:
     slot = max(0, int(batch_index)) // _batch_size()
+    start = int(settings.scheduler_base_hour or 0) * 60 + _base_minute()
+    # Reuse night slots rather than spilling later cabinets into the daytime.
+    latest = END_MINUTE - 10 - _data_collection_window_minutes()
+    if _scheduler_timezone() != "Europe/Moscow" or not START_MINUTE <= start <= latest:
+        raise ValueError("Nightly schedule must fit 00:30-06:00 Europe/Moscow")
+    slots = (latest - start) // _batch_interval_minutes() + 1
+    slot %= slots
     return _base_minute() + slot * _batch_interval_minutes()
 
 
@@ -110,7 +118,7 @@ def _make_trigger(batch_index: int, *, extra_offset_minutes: int = 0) -> CronTri
 
 def _make_test_client_trigger() -> CronTrigger:
     base_hour = int(settings.scheduler_base_hour or 0) % 24
-    return _offset_trigger(base_hour=base_hour, offset_minutes=20)
+    return _offset_trigger(base_hour=base_hour, offset_minutes=30)
 
 
 def _make_weekly_finance_trigger(cabinet_id: int) -> CronTrigger:
@@ -191,7 +199,7 @@ async def add_user_job(cabinet_id: int, batch_index: int | None = None) -> None:
     )
 
     scheduler.add_job(
-        func=run_data_collection_for_user,
+        func=run_nightly_data_collection_for_user,
         trigger=data_trigger,
         args=[cabinet_id],
         id=data_job_id,
@@ -201,7 +209,7 @@ async def add_user_job(cabinet_id: int, batch_index: int | None = None) -> None:
         coalesce=True,
     )
     scheduler.add_job(
-        func=run_update_for_user,
+        func=run_nightly_update_for_user,
         trigger=rebuild_trigger,
         args=[cabinet_id],
         id=update_job_id,
@@ -241,10 +249,11 @@ def add_test_client_job() -> bool:
     data_trigger = _make_test_client_trigger()
     rebuild_trigger = _offset_trigger(
         base_hour=base_hour,
-        offset_minutes=20 + _data_collection_window_minutes(),
+        offset_minutes=30 + _data_collection_window_minutes(),
     )
     scheduler.add_job(
-        func=run_data_collection_for_test_client,
+        func=run_job,
+        args=[run_data_collection_for_test_client],
         trigger=data_trigger,
         id="data_collect_test_client",
         replace_existing=True,
@@ -253,7 +262,8 @@ def add_test_client_job() -> bool:
         coalesce=True,
     )
     scheduler.add_job(
-        func=run_update_for_test_client,
+        func=run_job,
+        args=[run_update_for_test_client],
         trigger=rebuild_trigger,
         id="update_test_client",
         replace_existing=True,
@@ -261,9 +271,9 @@ def add_test_client_job() -> bool:
         max_instances=1,
         coalesce=True,
     )
-    data_minutes = (base_hour * 60 + 20) % (24 * 60)
+    data_minutes = (base_hour * 60 + 30) % (24 * 60)
     rebuild_minutes = (
-        base_hour * 60 + 20 + _data_collection_window_minutes()
+        base_hour * 60 + 30 + _data_collection_window_minutes()
     ) % (24 * 60)
     logger.info(
         "Scheduled dedicated nightly data collection for test spreadsheet "
@@ -359,7 +369,8 @@ def add_wb_tariffs_nightly_job() -> None:
     offset_minutes = max(_nightly_window_minutes() - 15, 0)
     trigger = _offset_trigger(base_hour=base_hour, offset_minutes=offset_minutes)
     scheduler.add_job(
-        func=run_wb_tariffs_nightly,
+        func=run_job,
+        args=[run_wb_tariffs_nightly],
         trigger=trigger,
         id="wb_tariffs_nightly",
         replace_existing=True,

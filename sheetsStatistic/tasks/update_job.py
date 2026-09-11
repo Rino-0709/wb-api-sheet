@@ -16,6 +16,7 @@ from loguru import logger
 from sqlalchemy import select
 
 from config import settings
+from services import nightly_window
 from database.models import (
     ClientStatus,
     ClientSpreadsheet,
@@ -71,6 +72,22 @@ def _nightly_background_period(target_date: date) -> tuple[date, date]:
     return target_date - timedelta(days=29), target_date
 
 
+async def run_nightly_data_collection_for_user(cabinet_id: int) -> None:
+    try:
+        with nightly_window.scope():
+            await run_data_collection_for_user(cabinet_id)
+    except nightly_window.NightlyWindowClosed:
+        logger.info("Nightly collection outside window: cabinet {}", cabinet_id)
+
+
+async def run_nightly_update_for_user(cabinet_id: int) -> None:
+    try:
+        with nightly_window.scope():
+            await run_update_for_user(cabinet_id)
+    except nightly_window.NightlyWindowClosed:
+        logger.info("Nightly rebuild outside window: cabinet {}", cabinet_id)
+
+
 async def run_data_collection_for_user(cabinet_id: int) -> None:
     """Start/continue the WB data collection phase for one active client."""
     if is_client_paused(cabinet_id):
@@ -78,6 +95,7 @@ async def run_data_collection_for_user(cabinet_id: int) -> None:
     from services.backfill_coordinator import _CLIENT_TICK_LOCKS
     async with track_client_task(cabinet_id):
         async with _CLIENT_TICK_LOCKS.setdefault(cabinet_id, asyncio.Lock()):
+            nightly_window.check()
             await _run_data_collection_for_user(cabinet_id)
 
 
@@ -159,6 +177,7 @@ async def run_update_for_user(cabinet_id: int) -> None:
                 return
             client_id = client.id
         async with _CLIENT_SHEET_LOCKS.setdefault(client_id, asyncio.Lock()):
+            nightly_window.check()
             await _run_update_for_user(cabinet_id)
 
 
@@ -202,6 +221,10 @@ async def _run_update_for_user(cabinet_id: int) -> None:
 
         await _do_update(cabinet_id, log_id)
 
+    except nightly_window.NightlyWindowClosed:
+        if log_id:
+            await _mark_log_skipped(log_id)
+        logger.info("Nightly rebuild paused: cabinet {}", cabinet_id)
     except Exception as exc:
         logger.exception(f"Unexpected error in update job for cabinet_id={cabinet_id}: {exc}")
         if log_id:
@@ -432,13 +455,32 @@ async def _do_update(cabinet_id: int, log_id: int) -> None:
                         wb_api_key=wb_api_key,
                         target_date=target_date,
                     )
-                await builder.daily_update(
-                    spreadsheet_id=spreadsheet_id,
-                    wb_api_key=wb_api_key,
-                    target_date=target_date,
-                    skip_external_sync=True,
-                )
+                try:
+                    await builder.daily_update(
+                        spreadsheet_id=spreadsheet_id,
+                        wb_api_key=wb_api_key,
+                        target_date=target_date,
+                        skip_external_sync=True,
+                    )
+                finally:
+                    # Builders may wrap API exceptions; keep deadline pauses distinct.
+                    nightly_window.check()
+        nightly_window.check()
         google_api_after = get_spreadsheet_google_api_usage_snapshot(spreadsheet_id)
+    except nightly_window.NightlyWindowClosed:
+        async with get_session() as session:
+            job = await session.get(ClientSyncJob, sync_job_id)
+            if job:
+                job.status = SyncJobStatus.PARTIAL
+                job.finished_at = utc_now()
+                job.error_message = "Night window ended; rebuild will resume next night"
+        from services.backfill_coordinator import _get_progress, _set_progress, STREAM_REBUILD_STATE
+        progress = await _get_progress(client.id, STREAM_REBUILD_STATE)
+        checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+        checkpoint["dirty"] = True
+        await _set_progress(client_id=client.id, stream_key=STREAM_REBUILD_STATE,
+                            cursor_date=None, checkpoint_json=checkpoint)
+        raise
     except PermissionError as exc:
         await _mark_log_failed(log_id, str(exc))
         await _mark_key_update_required(runtime, cabinet_id, sync_job_id, str(exc), is_first_fill)

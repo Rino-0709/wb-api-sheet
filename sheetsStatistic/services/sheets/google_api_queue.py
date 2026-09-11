@@ -12,6 +12,7 @@ from googleapiclient.errors import HttpError
 from loguru import logger
 
 from config import settings
+from services import nightly_window
 from services.metrics import (
     GOOGLE_SHEETS_BACKOFFS,
     GOOGLE_SHEETS_INFLIGHT,
@@ -137,10 +138,11 @@ class _GoogleSheetsRateLimiter:
         while history and now - history[0] >= _WINDOW_SECONDS:
             history.popleft()
 
-    def _acquire_slot(self, kind: str) -> None:
+    def _acquire_slot(self, kind: str, deadline=None) -> None:
         history = self._history(kind)
         with self._condition:
             while True:
+                nightly_window.check(deadline)
                 now = time.monotonic()
                 self._prune(history, now)
                 needs_concurrency_wait = self._inflight >= _sheets_max_concurrency()
@@ -164,12 +166,13 @@ class _GoogleSheetsRateLimiter:
             GOOGLE_SHEETS_INFLIGHT.set(self._inflight)
             self._condition.notify_all()
 
-    def execute(self, kind: str, label: str, func: Callable[[], Any], *, retries: int = 6) -> Any:
+    def execute(self, kind: str, label: str, func: Callable[[], Any], *, retries: int = 6, deadline=None) -> Any:
         last_exc: Exception | None = None
         for attempt in range(retries):
-            self._acquire_slot(kind)
+            self._acquire_slot(kind, deadline)
             request_started_at = time.perf_counter()
             try:
+                nightly_window.check(deadline)
                 result = func()
                 GOOGLE_SHEETS_REQUESTS.labels(kind, "success").inc()
                 return result
@@ -282,6 +285,7 @@ class _QueuedExecutableProxy:
     def __init__(self, obj: Any, path: str) -> None:
         self._obj = obj
         self._path = path
+        self._nightly_deadline = nightly_window.deadline()
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
         kind = _infer_request_kind(self._path)
@@ -290,6 +294,7 @@ class _QueuedExecutableProxy:
             kind,
             self._path,
             lambda: self._execute_and_record(spreadsheet_id, kind, *args, **kwargs),
+            deadline=self._nightly_deadline,
         )
 
     def _execute_and_record(self, spreadsheet_id: str | None, kind: str, *args: Any, **kwargs: Any) -> Any:

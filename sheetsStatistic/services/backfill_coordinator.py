@@ -9,6 +9,7 @@ from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 from uuid import uuid4
 from services.wildberries.request_budget import replay_scope, clear_pages, interval
+from services import nightly_window
 
 from loguru import logger
 from sqlalchemy import select
@@ -207,6 +208,8 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
 
     client_id, spreadsheet_id, wb_api_key = state
     is_backfilling = await _client_is_backfilling(client_id)
+    if not is_backfilling and not nightly_window.is_open():
+        return
     if await _has_running_primary_sync_job(client_id):
         logger.info(
             f"backfill_tick: skipping cabinet_id={cabinet_id} because a primary sync job is running"
@@ -278,7 +281,7 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
         end = date.fromisoformat(checkpoint["target_date_to"])
         scope = checkpoint["request_scope"]
         try:
-            with replay_scope(scope):
+            with nightly_window.scope(enabled=not is_backfilling), replay_scope(scope):
                 result = await spec.processor(client_id, spec.key, spreadsheet_id, wb_api_key, start, end)
             updated = await _get_progress(client_id, spec.key)
             if updated and _progress_done(updated):
@@ -301,6 +304,9 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
                         cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
                         checkpoint_json=replacement)
             return result
+        except nightly_window.NightlyWindowClosed:
+            # Do not overwrite a cursor which a processor has already persisted.
+            return False
         except PermissionError as exc:
             await _mark_key_update_required(client_id, cabinet_id, str(exc))
         except Exception as exc:
@@ -1288,8 +1294,13 @@ def _schedule_rebuild(cabinet_id, client_id, spreadsheet_id, wb_api_key):
 
     async def run():
         async with track_client_task(cabinet_id):
-            await _maybe_rebuild_after_backfill(client_id=client_id,
-                spreadsheet_id=spreadsheet_id, wb_api_key=wb_api_key)
+            initial = await _client_is_backfilling(client_id)
+            try:
+                with nightly_window.scope(enabled=not initial):
+                    await _maybe_rebuild_after_backfill(client_id=client_id,
+                        spreadsheet_id=spreadsheet_id, wb_api_key=wb_api_key)
+            except nightly_window.NightlyWindowClosed:
+                return
 
     task = asyncio.create_task(run())
     _CLIENT_REBUILD_RUNNERS[client_id] = task
@@ -1317,7 +1328,9 @@ async def _rebuild_after_backfill_locked(
 
     builder = MasterSheetBuilder()
     try:
+        nightly_window.check()
         await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id)
+        nightly_window.check()
     except Exception as exc:
         checkpoint["dirty"] = True
         checkpoint["next_allowed_at"] = time.time() + 60

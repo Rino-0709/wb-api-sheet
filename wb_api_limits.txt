@@ -89,7 +89,14 @@ Implementation contract
   run on the next minute tick, not after an artificial 15-minute stage delay.
 - Sheets rebuild from DB; nightly reduced rebuild does not fetch missing funnel
   days outside the stream queue. Dirty results are also rebuilt after the nightly
-  four-hour window, with hourly throttling and retry on rebuild failure.
+  four-hour collection delay, but ONLY within 00:30-06:00 MSK for automatic
+  nightly work, with hourly throttling and retry on rebuild failure.
+- Automatic WB/Google requests check a captured night deadline before sending,
+  including quota waits and retries. Initial loading and manual actions are exempt.
+  In-flight calls can finish after 06:00; subsequent calls wait for the next night.
+  Partial rebuilds stay dirty; cursors/page journals/quotas are not reset.
+- Default batch slots: collection 00:30-01:50, rebuild 04:30-05:50. More groups
+  reuse these slots instead of moving into daytime. Capacity is not guaranteed.
 - Eight hours controls link delivery ONLY. It cannot guarantee every stream is
   complete: funnel needs extra slots above 1000 products; ads above 50 campaigns;
   finance accepts only its first page on Basic; feedbacks require two calls/SKU.

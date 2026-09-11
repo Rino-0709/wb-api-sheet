@@ -18,6 +18,7 @@ import aiohttp
 from loguru import logger
 
 from services.wildberries import request_budget
+from services import nightly_window
 
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
 _MAX_RETRIES = 5
@@ -180,6 +181,7 @@ class WBClient:
     ) -> Any:
         if self._session is None:
             raise RuntimeError("WBClient must be used as async context manager")
+        nightly_window.check()
 
         url = f"{self._base_url}{path}"
         last_exc: Optional[Exception] = None
@@ -194,8 +196,10 @@ class WBClient:
             return cached["data"]
 
         for attempt in range(1, _MAX_RETRIES + 1):
+            nightly_window.check()
             if gap:
                 while True:
+                    nightly_window.check()
                     wait = await request_budget.reserve(bucket, gap)
                     if not wait:
                         break
@@ -206,6 +210,7 @@ class WBClient:
                                                 retry_after_seconds=wait, url=url)
                     await asyncio.sleep(wait)
             try:
+                nightly_window.check()
                 async with self._session.request(
                     method, url, params=params, json=json
                 ) as resp:

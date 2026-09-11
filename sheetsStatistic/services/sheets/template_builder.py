@@ -1471,5 +1471,4 @@ class TemplateBuilder:
 
     @staticmethod
     async def _run_sync(func) -> Any:
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, func)
+        return await asyncio.to_thread(func)

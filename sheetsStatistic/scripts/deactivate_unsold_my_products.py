@@ -28,8 +28,7 @@ ACTIVE_COL = "P"
 
 
 async def _run_sync(func):
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, func)
+    return await asyncio.to_thread(func)
 
 
 def _bool_value(value: Any) -> bool:

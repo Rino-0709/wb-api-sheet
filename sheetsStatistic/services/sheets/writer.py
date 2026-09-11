@@ -211,8 +211,7 @@ class SheetWriter:
 
     @staticmethod
     async def _run_sync(func) -> Any:
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, func)
+        return await asyncio.to_thread(func)
 
     async def _sheet_exists(self, title: str) -> bool:
         spreadsheet = await self._run_sync(

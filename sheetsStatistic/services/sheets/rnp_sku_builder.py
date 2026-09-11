@@ -329,7 +329,7 @@ class RnpSkuBuilder:
         # simultaneously through executor threads, we get
         # "[SSL: WRONG_VERSION_NUMBER]".
         async with self.sheets_lock:
-            return await asyncio.get_event_loop().run_in_executor(None, fn)
+            return await asyncio.to_thread(fn)
 
     # -- Period derivation ---------------------------------------------------
 

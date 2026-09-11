@@ -50,8 +50,7 @@ def _prototype_color_map() -> dict[str, str | None]:
 
 
 async def _run_sync(func: Any) -> Any:
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, func)
+    return await asyncio.to_thread(func)
 
 
 async def apply_prototype_tab_layout(
