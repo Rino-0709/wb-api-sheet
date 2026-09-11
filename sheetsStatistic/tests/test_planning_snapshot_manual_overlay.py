@@ -43,7 +43,7 @@ def test_manual_values_override_existing_snapshot() -> None:
         },
     )
 
-    assert settings["drr_mode"] == "percent"
+    assert settings["drr_mode"] == "fixed"
     assert variants["412499270|vendor:Альгитинн 3л|size:"] == {
         "month_plan_qty": 902,
         "day_01": 30,

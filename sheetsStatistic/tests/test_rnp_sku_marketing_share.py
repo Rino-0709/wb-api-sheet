@@ -15,15 +15,15 @@ def test_marketing_share_uses_snapshot_when_manual_value_is_missing() -> None:
             (
                 "planning_snapshot_variant",
                 "412496871|vendor:Альгитин_1л|size:",
-                "drr_pct",
-                "0.1",
+                "internal_ads",
+                "1000",
             )
         ],
         nm_id=412496871,
         barcode="2043922385464",
     )
 
-    assert values["drr_pct"] == 0.1
+    assert values["internal_ads"] == 1000
 
 
 def test_manual_marketing_share_overrides_snapshot_default() -> None:
@@ -32,18 +32,18 @@ def test_manual_marketing_share_overrides_snapshot_default() -> None:
             (
                 "planning_snapshot_variant",
                 "412496871|vendor:Альгитин_1л|size:",
-                "drr_pct",
-                "0.1",
+                "internal_ads",
+                "1000",
             ),
             (
                 "planning_variant",
                 "412496871|vendor:Альгитин_1л|size:",
-                "drr_pct",
-                "0.15",
+                "internal_ads",
+                "1500",
             ),
         ],
         nm_id=412496871,
         barcode="2043922385464",
     )
 
-    assert values["drr_pct"] == 0.15
+    assert values["internal_ads"] == 1500

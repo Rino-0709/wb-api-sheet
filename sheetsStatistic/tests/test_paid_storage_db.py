@@ -4,6 +4,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 
 def _load_module():
@@ -13,7 +14,6 @@ def _load_module():
         return None
 
     engine_mod.create_tables = _create_tables  # type: ignore[attr-defined]
-    sys.modules["database.engine"] = engine_mod
 
     models_mod = ModuleType("database.models")
 
@@ -21,7 +21,6 @@ def _load_module():
         pass
 
     models_mod.PaidStorageDaily = _PaidStorageDaily  # type: ignore[attr-defined]
-    sys.modules["database.models"] = models_mod
 
     session_mod = ModuleType("database.session")
 
@@ -29,7 +28,6 @@ def _load_module():
         raise RuntimeError("database session is not used in this helper test")
 
     session_mod.get_session = _get_session  # type: ignore[attr-defined]
-    sys.modules["database.session"] = session_mod
 
     module_path = (
         Path(__file__).resolve().parent.parent
@@ -40,7 +38,12 @@ def _load_module():
     spec = importlib.util.spec_from_file_location("paid_storage_db_under_test", module_path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
-    spec.loader.exec_module(module)  # type: ignore[assignment]
+    with patch.dict(sys.modules, {
+        "database.engine": engine_mod,
+        "database.models": models_mod,
+        "database.session": session_mod,
+    }):
+        spec.loader.exec_module(module)  # type: ignore[assignment]
     return module
 
 

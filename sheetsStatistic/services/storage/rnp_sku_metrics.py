@@ -560,37 +560,14 @@ async def _enrich_marketing_share(
     date_from: date,
     date_to: date,
 ) -> None:
-    """
-    Заполняет `metrics[day_key].marketing_share` для каждого дня периода.
+    """Derive daily marketing share from fixed monthly advertising budgets.
 
-    Источник — `manual_input_value` (его пишет Apps Script на листе
-    «Планирование»):
-
-      • entity_type='planning', entity_key='__settings__',
-        field_key='drr_mode', report_date=<месяц>, value_text='percent'|'fixed'
-        — режим месяца (по умолчанию 'percent').
-
-      • entity_type='planning_variant',
-        entity_key='{nm_id}|barcode:{bc}' либо '|barcode:{bc}'
-                   либо '{nm_id}|vendor:{vc}|size:'
-        field_key in ('drr_pct', 'internal_ads', 'external_ads'),
-        report_date=<месяц>.
-
-    Логика:
-      - Режим 'percent': share[day] = drr_pct (один и тот же на все дни месяца).
-      - Режим 'fixed':
-            monthly_budget = internal_ads + external_ads
-            daily_budget   = monthly_budget / days_in_month
-            share[day]     = daily_budget / order_sum[day]   (если order_sum>0)
-                             иначе None.
-
-    Никогда не падает: при любой ошибке поле просто остаётся None.
+    Legacy percent-mode settings are intentionally ignored.
     """
     if nm_id <= 0:
         return
 
     from datetime import date as _date, timedelta as _td
-    import json as _json
 
     from sqlalchemy import or_, select as _select
 
@@ -629,38 +606,10 @@ async def _enrich_marketing_share(
         cur = _date(next_y, next_m, 1)
 
     # ── 3. Загружаем данные планинга на эти месяцы ──────────────
-    # Структуры: drr_mode_by_month[m] = "percent" | "fixed"
-    #            variant_by_month[m] = {"drr_pct": x, "internal_ads": y, "external_ads": z}
-    drr_mode_by_month: dict[_date, str] = {}
     variant_by_month: dict[_date, dict[str, float]] = {m: {} for m in months}
 
     async with get_session() as session:
         for m_start in months:
-            # 3a. drr_mode
-            mode_row = await session.execute(
-                _select(ManualInputValue.value_json)
-                .where(
-                    ManualInputValue.spreadsheet_id == spreadsheet_id,
-                    ManualInputValue.entity_type == "planning",
-                    ManualInputValue.entity_key == "__settings__",
-                    ManualInputValue.field_key == "drr_mode",
-                    ManualInputValue.report_date == m_start,
-                )
-                .limit(1)
-            )
-            mode_raw = mode_row.scalar()
-            if mode_raw:
-                try:
-                    mode_val = _json.loads(mode_raw)
-                except Exception:
-                    mode_val = mode_raw
-                drr_mode_by_month[m_start] = (
-                    "fixed" if str(mode_val).lower() == "fixed" else "percent"
-                )
-            else:
-                drr_mode_by_month[m_start] = "percent"  # default
-
-            # 3b. variant поля (drr_pct, internal_ads, external_ads)
             cond = or_(
                 *[
                     (ManualInputValue.entity_key == cand)
@@ -683,7 +632,7 @@ async def _enrich_marketing_share(
                     ),
                     ManualInputValue.report_date == m_start,
                     ManualInputValue.field_key.in_(
-                        ["drr_pct", "internal_ads", "external_ads"]
+                        ["internal_ads", "external_ads"]
                     ),
                     cond,
                 )
@@ -704,48 +653,16 @@ async def _enrich_marketing_share(
         return (next_m - m_start).days
 
     for m_start in months:
-        mode = drr_mode_by_month.get(m_start, "percent")
         variant = variant_by_month.get(m_start, {})
-
-        if mode == "percent":
-            drr_pct = variant.get("drr_pct")
-            if drr_pct is None:
-                continue
-            # drr_pct ожидается в виде доли 0..1 (Apps Script пишет
-            # напрямую из ячейки с форматом 0.00% — там значение в долях).
-            # Heuristic для случая, когда клиент впишет голое число (5
-            # вместо 5% / 0.05): любое значение > 1 считаем процентами
-            # и делим на 100.
-            share = float(drr_pct)
-            if share > 1.0:
-                share = share / 100.0
-        else:
-            internal = float(variant.get("internal_ads") or 0.0)
-            external = float(variant.get("external_ads") or 0.0)
-            monthly_budget = internal + external
-            if monthly_budget <= 0:
-                continue
-            daily_budget = monthly_budget / _days_in_month(m_start)
-            share = None  # помечаем что считаем per-day
-            # Применяем per-day:
-            for offset in range((date_to - date_from).days + 1):
-                d = date_from + _td(days=offset)
-                if d.year != m_start.year or d.month != m_start.month:
-                    continue
-                day_key = d.isoformat()
-                day = metrics.get(day_key)
-                if day is None or day.order_sum <= 0:
-                    continue
-                day.marketing_share = round(daily_budget / day.order_sum, 6)
+        if not any(key in variant for key in ("internal_ads", "external_ads")):
             continue
-
-        # mode='percent': share один на весь месяц
+        monthly_budget = float(variant.get("internal_ads") or 0.0) + float(variant.get("external_ads") or 0.0)
+        daily_budget = max(0.0, monthly_budget) / _days_in_month(m_start)
         for offset in range((date_to - date_from).days + 1):
             d = date_from + _td(days=offset)
             if d.year != m_start.year or d.month != m_start.month:
                 continue
-            day_key = d.isoformat()
-            day = metrics.get(day_key)
-            if day is None:
+            day = metrics.get(d.isoformat())
+            if day is None or day.order_sum <= 0:
                 continue
-            day.marketing_share = share
+            day.marketing_share = round(daily_budget / day.order_sum, 6)

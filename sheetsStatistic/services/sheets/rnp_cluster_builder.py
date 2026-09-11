@@ -1045,8 +1045,6 @@ async def create_rnp_cluster_sheet(
                 1,
             )
             days_in_month = (next_month_start - month_start).days
-            drr_mode = str(settings_snapshot.get("drr_mode") or "percent").strip().lower()
-            use_percent_mode = drr_mode != "fixed"
 
             for item in selected_members:
                 nm_id = int(item.get("nm_id") or 0)
@@ -1062,7 +1060,6 @@ async def create_rnp_cluster_sheet(
 
                 avg_check = _parse_number(variant_values.get("avg_check")) or 0.0
                 buyout_pct = _normalize_ratio(variant_values.get("buyout_pct"), 0.9)
-                drr_pct = _normalize_ratio(variant_values.get("drr_pct"), 0.10)
                 internal_ads = _parse_number(variant_values.get("internal_ads")) or 0.0
                 external_ads = _parse_number(variant_values.get("external_ads")) or 0.0
                 daily_external_ads = external_ads / days_in_month if days_in_month > 0 else 0.0
@@ -1083,10 +1080,7 @@ async def create_rnp_cluster_sheet(
                     if planned_buyout_revenue <= 0:
                         continue
 
-                    if use_percent_mode:
-                        day_marketing = planned_buyout_revenue * drr_pct + daily_external_ads
-                    else:
-                        day_marketing = daily_internal_ads + daily_external_ads
+                    day_marketing = daily_internal_ads + daily_external_ads
 
                     marketing_denominator_by_day[day_key] = marketing_denominator_by_day.get(day_key, 0.0) + planned_buyout_revenue
                     marketing_numerator_by_day[day_key] = marketing_numerator_by_day.get(day_key, 0.0) + max(day_marketing, 0.0)

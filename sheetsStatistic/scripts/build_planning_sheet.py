@@ -39,7 +39,7 @@ TITLE = "Планирование"
 
 REQUEST_CHUNK = 700
 MAX_ROWS = 1002
-MAX_COLS = 58
+MAX_COLS = 57
 DATA_START_ROW = 7
 DAILY_START_COL = 10  # J
 DAILY_END_COL = 40  # AN
@@ -52,18 +52,17 @@ INSERTED_DAY_COL = 40  # AN, day 31 is inserted before the prototype metrics.
 AVG_CHECK_COL = 41  # AO
 COST_COL = 42  # AP
 BUYOUT_PCT_COL = 43  # AQ
-DRR_PCT_COL = 44  # AR
-INTERNAL_ADS_COL = 45  # AS
-EXTERNAL_ADS_COL = 46  # AT
-PLAN_COST_COL = 48  # AV
-ORDER_REVENUE_COL = 49  # AW
-SALES_QTY_COL = 50  # AX
-SALES_REVENUE_COL = 51  # AY
-PROFIT_COL = 52  # AZ
-MARGIN_COL = 53  # BA
-ROI_COL = 54  # BB
-EXPENSE_LABEL_COL = 56  # BD
-EXPENSE_VALUE_COL = 58  # BF
+INTERNAL_ADS_COL = 44  # AR
+EXTERNAL_ADS_COL = 45  # AS
+PLAN_COST_COL = 47  # AU
+ORDER_REVENUE_COL = 48  # AV
+SALES_QTY_COL = 49  # AW
+SALES_REVENUE_COL = 50  # AX
+PROFIT_COL = 51  # AY
+MARGIN_COL = 52  # AZ
+ROI_COL = 53  # BA
+EXPENSE_LABEL_COL = 55  # BC
+EXPENSE_VALUE_COL = 57  # BE
 PLANNING_NOTES = {
     "C5": "снизу в таблице можно добалвять новые еще не созданные артикулы",
     "I5": "можно изменить и на месяц и раскрыть изменить каждый день, если изменили каждый день то на месяц пересчитается",
@@ -72,7 +71,6 @@ PLANNING_NOTES = {
     "AQ5": "можно изменить",
     "AR5": "можно изменить",
     "AS5": "можно изменить",
-    "AT5": "можно изменить",
 }
 PLANNING_SETTINGS_ENTITY = "planning"
 PLANNING_SETTINGS_KEY = "__settings__"
@@ -86,12 +84,10 @@ FIELD_MONTH_PLAN = "month_plan_qty"
 FIELD_AVG_CHECK = "avg_check"
 FIELD_COST = "cost"
 FIELD_BUYOUT_PCT = "buyout_pct"
-FIELD_DRR_PCT = "drr_pct"
 FIELD_INTERNAL_ADS = "internal_ads"
 FIELD_EXTERNAL_ADS = "external_ads"
 FIELD_OPERATION_EXPENSE = "operation_expense"
 DEFAULT_PLANNED_BUYOUT_PCT = 0.9
-DEFAULT_PLANNING_DRR_PCT = 0.10
 DEFAULT_PLANNING_INTERNAL_ADS = 0.0
 DEFAULT_PLANNING_EXTERNAL_ADS = 0.0
 
@@ -205,6 +201,9 @@ def _shift_template_merged_range(a1_range: str) -> str:
 def _load_template(path: str) -> dict[str, Any]:
     with gzip.open(path, "rt", encoding="utf-8") as fh:
         template = json.load(fh)
+    # The bundled prototype predates day 31 and still has percent advertising
+    # in AQ. Remove that source column before the existing day-31 transform.
+    template = _fixed_budget_template(template)
     for style in (template.get("styles") or {}).values():
         if style.get("verticalAlignment") == "CENTER":
             style["verticalAlignment"] = "MIDDLE"
@@ -328,6 +327,43 @@ def _extract_nm_id_from_image_formula(value: Any) -> int:
     return 0
 
 
+def _fixed_budget_template(template: dict[str, Any]) -> dict[str, Any]:
+    template = copy.deepcopy(template)
+    removed_col = 43
+
+    def bounds(start: int, end: int):
+        if start == end == removed_col:
+            return None
+        return start - (start > removed_col), end - (end >= removed_col)
+
+    for row in template.get("values", []):
+        if len(row) >= removed_col:
+            del row[removed_col - 1]
+    template["max_col"] = int(template.get("max_col", 57)) - 1
+    for key, start_key, end_key in (
+        ("col_width_runs", "start", "end"),
+        ("style_runs", "start_col", "end_col"),
+    ):
+        runs = []
+        for run in template.get(key, []):
+            shifted = bounds(int(run[start_key]), int(run[end_key]))
+            if shifted is not None:
+                run[start_key], run[end_key] = shifted
+                runs.append(run)
+        template[key] = runs
+    merges = []
+    for merged in template.get("merged_ranges", []):
+        start, end = merged.split(":")
+        sr, sc = _parse_a1(start)
+        er, ec = _parse_a1(end)
+        shifted = bounds(sc, ec)
+        if shifted is not None:
+            sc, ec = shifted
+            merges.append(f"{_col_letter(sc)}{sr}:{_col_letter(ec)}{er}")
+    template["merged_ranges"] = merges
+    return template
+
+
 def _manual_number(value: Any, default: float = 0.0) -> float:
     if value in ("", None):
         return default
@@ -348,7 +384,7 @@ def _resolved_planning_snapshot(
     manual_by_variant = manual_by_variant or {}
     plan_days = min(days_in_month, PLANNING_DAYS)
     settings_snapshot = {
-        FIELD_DRR_MODE: str(manual_settings.get(FIELD_DRR_MODE) or "percent").strip().lower() or "percent",
+        FIELD_DRR_MODE: "fixed",
     }
     variant_snapshot: dict[str, dict[str, Any]] = {}
     for item in rows:
@@ -363,7 +399,6 @@ def _resolved_planning_snapshot(
             FIELD_MONTH_PLAN: month_plan,
             FIELD_AVG_CHECK: _manual_number(manual.get(FIELD_AVG_CHECK), item.avg_check),
             FIELD_BUYOUT_PCT: _manual_ratio(manual.get(FIELD_BUYOUT_PCT), DEFAULT_PLANNED_BUYOUT_PCT),
-            FIELD_DRR_PCT: _manual_ratio(manual.get(FIELD_DRR_PCT), DEFAULT_PLANNING_DRR_PCT),
             FIELD_INTERNAL_ADS: int(round(_manual_number(manual.get(FIELD_INTERNAL_ADS), DEFAULT_PLANNING_INTERNAL_ADS))),
             FIELD_EXTERNAL_ADS: int(round(_manual_number(manual.get(FIELD_EXTERNAL_ADS), DEFAULT_PLANNING_EXTERNAL_ADS))),
         }
@@ -970,7 +1005,7 @@ def _number_format_requests(sheet_id: int, *, row_count: int) -> list[dict[str, 
         (EXPENSE_VALUE_COL, EXPENSE_VALUE_COL),
     ]
     percent_cols = [
-        (BUYOUT_PCT_COL, DRR_PCT_COL),
+        (BUYOUT_PCT_COL, BUYOUT_PCT_COL),
         (MARGIN_COL, ROI_COL),
     ]
 
@@ -1262,6 +1297,7 @@ def _overlay_planning_manual_values(
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     merged_settings = dict(snapshot_settings)
     merged_settings.update(manual_settings)
+    merged_settings[FIELD_DRR_MODE] = "fixed"
 
     merged_variants = {
         entity_key: dict(field_values)
@@ -1367,7 +1403,7 @@ async def _load_planning_manual_values_with_fallback(
     month_start: date,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], date | None, bool]:
     month_local_variant_fields = {
-        FIELD_DRR_PCT,
+        "drr_pct",  # Ignore legacy percent-only state when finding a previous plan.
         FIELD_INTERNAL_ADS,
         FIELD_EXTERNAL_ADS,
     }
@@ -1576,10 +1612,7 @@ def _build_values(
     values[1][40] = anchor.year
     values[1][41] = RU_MONTHS[anchor.month]
     values[3][BUYOUT_PCT_COL - 1] = ""
-    drr_mode = str(manual_settings.get(FIELD_DRR_MODE) or "percent").strip().lower()
-    use_fixed_internal_ads = drr_mode == "fixed"
-    values[3][DRR_PCT_COL - 1] = not use_fixed_internal_ads
-    values[3][INTERNAL_ADS_COL - 1] = use_fixed_internal_ads
+    values[3][INTERNAL_ADS_COL - 1] = ""
     plan_days = min(days_in_month, PLANNING_DAYS)
     for index in range(PLANNING_DAYS):
         day = index + 1
@@ -1616,22 +1649,20 @@ def _build_values(
                 values[row - 1][col - 1] = ""
         avg_check = _manual_number(manual.get(FIELD_AVG_CHECK), item.avg_check)
         buyout_pct = _manual_ratio(manual.get(FIELD_BUYOUT_PCT), DEFAULT_PLANNED_BUYOUT_PCT)
-        drr_pct = _manual_ratio(manual.get(FIELD_DRR_PCT), DEFAULT_PLANNING_DRR_PCT)
         internal_ads = int(round(_manual_number(manual.get(FIELD_INTERNAL_ADS), DEFAULT_PLANNING_INTERNAL_ADS)))
         external_ads = int(round(_manual_number(manual.get(FIELD_EXTERNAL_ADS), DEFAULT_PLANNING_EXTERNAL_ADS)))
         values[row - 1][AVG_CHECK_COL - 1] = avg_check
         values[row - 1][COST_COL - 1] = _my_products_average_cost_formula(row)
         values[row - 1][BUYOUT_PCT_COL - 1] = buyout_pct
-        values[row - 1][DRR_PCT_COL - 1] = drr_pct
         values[row - 1][INTERNAL_ADS_COL - 1] = internal_ads
         values[row - 1][EXTERNAL_ADS_COL - 1] = external_ads
-        values[row - 1][PLAN_COST_COL - 1] = f'=ЕСЛИОШИБКА($AX{row}*$AP{row};0)'
+        values[row - 1][PLAN_COST_COL - 1] = f'=ЕСЛИОШИБКА($AW{row}*$AP{row};0)'
         values[row - 1][ORDER_REVENUE_COL - 1] = f'=ЕСЛИОШИБКА($I{row}*$AO{row};0)'
         values[row - 1][SALES_QTY_COL - 1] = f'=ЕСЛИОШИБКА(ОКРУГЛВНИЗ($I{row}*$AQ{row};0);0)'
-        values[row - 1][SALES_REVENUE_COL - 1] = f'=ЕСЛИОШИБКА($AX{row}*$AO{row};0)'
-        values[row - 1][PROFIT_COL - 1] = f'=ЕСЛИОШИБКА($AY{row}-$AV{row}-$AS{row}-$AT{row};0)'
-        values[row - 1][MARGIN_COL - 1] = f'=ЕСЛИОШИБКА($AZ{row}/$AY{row};0)'
-        values[row - 1][ROI_COL - 1] = f'=ЕСЛИОШИБКА($AZ{row}/$AV{row};0)'
+        values[row - 1][SALES_REVENUE_COL - 1] = f'=ЕСЛИОШИБКА($AW{row}*$AO{row};0)'
+        values[row - 1][PROFIT_COL - 1] = f'=ЕСЛИОШИБКА($AX{row}-$AU{row}-$AR{row}-$AS{row};0)'
+        values[row - 1][MARGIN_COL - 1] = f'=ЕСЛИОШИБКА($AY{row}/$AX{row};0)'
+        values[row - 1][ROI_COL - 1] = f'=ЕСЛИОШИБКА($AY{row}/$AU{row};0)'
 
     for offset, (label, _patterns) in enumerate(OPERATION_EXPENSES, start=EXPENSE_START_ROW):
         values[offset - 1][EXPENSE_LABEL_COL - 1] = label
@@ -1667,11 +1698,10 @@ async def _write_data_only(
 ) -> None:
     """Refresh write — update month-dependent values only, keep row order and static metadata."""
     plan_days = min(days_in_month, PLANNING_DAYS)
-    use_fixed_internal_ads = str(manual_settings.get(FIELD_DRR_MODE) or "percent").strip().lower() == "fixed"
     control_data = [
         {
-            "range": f"'{TITLE}'!AR4:AS4",
-            "values": [[not use_fixed_internal_ads, use_fixed_internal_ads]],
+            "range": f"'{TITLE}'!AR4",
+            "values": [[""]],
         }
     ]
     data_row_count = min(len(rows), _data_capacity(row_count))
@@ -1693,11 +1723,10 @@ async def _write_data_only(
     ao_data = []       # AO (col 41): avg_check
     ap_data = []       # AP (col 42): cost formula
     aq_data = []       # AQ (col 43): buyout_pct
-    ar_data = []       # AR (col 44): manual percent mode value
-    as_at_data = []    # AS:AT (cols 45-46): manual fixed + external ads
-    av_bb_data = []    # AV:BB (cols 48-54): derived formulas
-    bd_data = []       # BD (col 56): static expense labels (BE is merged with BD)
-    bf_data = []       # BF (col 58): manual/month expense values
+    ads_data = []    # AR:AS (cols 44-45): manual fixed + external ads
+    derived_data = []    # AU:BA (cols 47-53): derived formulas
+    expense_labels = []       # BC (col 55): static expense labels (BD is merged with BC)
+    expense_values = []       # BE (col 57): manual/month expense values
 
     for idx, item in enumerate(rows[:data_row_count]):
         row_num = DATA_START_ROW + idx
@@ -1742,25 +1771,23 @@ async def _write_data_only(
         buyout_pct = _manual_ratio(manual.get(FIELD_BUYOUT_PCT), DEFAULT_PLANNED_BUYOUT_PCT)
         aq_data.append([buyout_pct])
 
-        # AR:AT are always manual, with defaults for untouched months.
-        drr_pct = _manual_ratio(manual.get(FIELD_DRR_PCT), DEFAULT_PLANNING_DRR_PCT)
+        # AR:AS are always manual, with defaults for untouched months.
         internal_ads = int(round(_manual_number(manual.get(FIELD_INTERNAL_ADS), DEFAULT_PLANNING_INTERNAL_ADS)))
         external_ads = int(round(_manual_number(manual.get(FIELD_EXTERNAL_ADS), DEFAULT_PLANNING_EXTERNAL_ADS)))
-        ar_data.append([drr_pct])
-        as_at_data.append([internal_ads, external_ads])
-        av_bb_data.append([
-            f'=ЕСЛИОШИБКА($AX{row_num}*$AP{row_num};0)',
+        ads_data.append([internal_ads, external_ads])
+        derived_data.append([
+            f'=ЕСЛИОШИБКА($AW{row_num}*$AP{row_num};0)',
             f'=ЕСЛИОШИБКА($I{row_num}*$AO{row_num};0)',
             f'=ЕСЛИОШИБКА(ОКРУГЛВНИЗ($I{row_num}*$AQ{row_num};0);0)',
-            f'=ЕСЛИОШИБКА($AX{row_num}*$AO{row_num};0)',
-            f'=ЕСЛИОШИБКА($AY{row_num}-$AV{row_num}-$AS{row_num}-$AT{row_num};0)',
-            f'=ЕСЛИОШИБКА($AZ{row_num}/$AY{row_num};0)',
-            f'=ЕСЛИОШИБКА($AZ{row_num}/$AV{row_num};0)',
+            f'=ЕСЛИОШИБКА($AW{row_num}*$AO{row_num};0)',
+            f'=ЕСЛИОШИБКА($AX{row_num}-$AU{row_num}-$AR{row_num}-$AS{row_num};0)',
+            f'=ЕСЛИОШИБКА($AY{row_num}/$AX{row_num};0)',
+            f'=ЕСЛИОШИБКА($AY{row_num}/$AU{row_num};0)',
         ])
 
     for label, _patterns in OPERATION_EXPENSES:
-        bd_data.append([label])
-        bf_data.append([_planning_expense_value(label, manual_expenses)])
+        expense_labels.append([label])
+        expense_values.append([_planning_expense_value(label, manual_expenses)])
 
     batch_data = list(control_data)
     if structural_refresh:
@@ -1773,21 +1800,20 @@ async def _write_data_only(
         {"range": f"'{TITLE}'!AP{DATA_START_ROW}:AP{last_row}", "values": ap_data},
     ])
     batch_data.append({"range": f"'{TITLE}'!AQ{DATA_START_ROW}:AQ{last_row}", "values": aq_data})
-    batch_data.append({"range": f"'{TITLE}'!AR{DATA_START_ROW}:AR{last_row}", "values": ar_data})
-    batch_data.append({"range": f"'{TITLE}'!AS{DATA_START_ROW}:AT{last_row}", "values": as_at_data})
-    batch_data.append({"range": f"'{TITLE}'!AV{DATA_START_ROW}:BB{last_row}", "values": av_bb_data})
+    batch_data.append({"range": f"'{TITLE}'!AR{DATA_START_ROW}:AS{last_row}", "values": ads_data})
+    batch_data.append({"range": f"'{TITLE}'!AU{DATA_START_ROW}:BA{last_row}", "values": derived_data})
     batch_data.append({
-        "range": f"'{TITLE}'!BD{EXPENSE_START_ROW}:BD{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
-        "values": bd_data,
+        "range": f"'{TITLE}'!BC{EXPENSE_START_ROW}:BC{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
+        "values": expense_labels,
     })
     batch_data.append({
-        "range": f"'{TITLE}'!BF{EXPENSE_START_ROW}:BF{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
-        "values": bf_data,
+        "range": f"'{TITLE}'!BE{EXPENSE_START_ROW}:BE{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
+        "values": expense_values,
     })
     if structural_refresh and last_row < row_count:
-        tail_width = ROI_COL - 2 + 1  # B:BB
+        tail_width = ROI_COL - 2 + 1  # B:BA
         batch_data.append({
-            "range": f"'{TITLE}'!B{last_row + 1}:BB{row_count}",
+            "range": f"'{TITLE}'!B{last_row + 1}:BA{row_count}",
             "values": [[""] * tail_width for _ in range(row_count - last_row)],
         })
 
@@ -1800,11 +1826,6 @@ async def _write_data_only(
 
 
 def _control_requests(sheet_id: int, anchor: date) -> list[dict[str, Any]]:
-    checkbox_validation = {
-        "condition": {"type": "BOOLEAN"},
-        "strict": True,
-        "showCustomUi": True,
-    }
     years = [str(year) for year in range(anchor.year - 2, anchor.year + 5)]
     year_validation = {
         "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": value} for value in years]},
@@ -1820,22 +1841,6 @@ def _control_requests(sheet_id: int, anchor: date) -> list[dict[str, Any]]:
         "showCustomUi": True,
     }
     requests: list[dict[str, Any]] = []
-    for row, col in ((4, DRR_PCT_COL), (4, INTERNAL_ADS_COL)):
-        requests.append(
-            {
-                "repeatCell": {
-                    "range": {
-                        "sheetId": sheet_id,
-                        "startRowIndex": row - 1,
-                        "endRowIndex": row,
-                        "startColumnIndex": col - 1,
-                        "endColumnIndex": col,
-                    },
-                    "cell": {"dataValidation": checkbox_validation},
-                    "fields": "dataValidation",
-                }
-            }
-        )
     for start_row, end_row, start_col, end_col, validation in (
         (2, 3, 41, 41, year_validation),
         (2, 3, 42, 43, month_validation),

@@ -60,16 +60,12 @@ const PLANNING_DAY_COUNT = 31; // J:AN
 const PLANNING_AVG_CHECK_COL = 41; // AO
 const PLANNING_COST_COL = 42; // AP
 const PLANNING_BUYOUT_PCT_COL = 43; // AQ
-const PLANNING_DRR_PCT_COL = 44; // AR
-const PLANNING_INTERNAL_ADS_COL = 45; // AS
-const PLANNING_EXTERNAL_ADS_COL = 46; // AT
-const PLANNING_EXPENSE_LABEL_COL = 56; // BD
-const PLANNING_EXPENSE_VALUE_COL = 58; // BF
-const PLANNING_SETTINGS_ENTITY = 'planning';
-const PLANNING_SETTINGS_KEY = '__settings__';
+const PLANNING_INTERNAL_ADS_COL = 44; // AR
+const PLANNING_EXTERNAL_ADS_COL = 45; // AS
+const PLANNING_EXPENSE_LABEL_COL = 55; // BC
+const PLANNING_EXPENSE_VALUE_COL = 57; // BE
 const PLANNING_VARIANT_ENTITY = 'planning_variant';
 const PLANNING_EXPENSE_ENTITY = 'planning_expense';
-const PLANNING_DRR_MODE_FIELD = 'drr_mode';
 
 const MANUAL_SKU_FIELDS = [
   'Остаток на своем складе/ФФ',
@@ -78,6 +74,8 @@ const MANUAL_SKU_FIELDS = [
 ];
 
 function onOpen() {
+  const planningSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(PLANNING_SHEET);
+  if (planningSheet) planningSheet.getRange('AR4:AS4').clearDataValidations().clearContent();
   SpreadsheetApp.getUi()
     .createMenu('Prime seller')
     .addItem('Включить таблицу', 'installWorkbookTriggers')
@@ -176,9 +174,6 @@ function onEditInstallable(e) {
   }
 
   if (sheetName === PLANNING_SHEET) {
-    if (syncPlanningDrrModeEdit_(e)) {
-      return;
-    }
     if (syncPlanningPlanEdit_(e)) {
       refreshPlanFactFromApi_();
       refreshClusterSheetFromApi_();
@@ -649,26 +644,6 @@ function syncPlanningDailyPlanEdit_(e) {
   return true;
 }
 
-function syncPlanningDrrModeEdit_(e) {
-  const range = e.range;
-  if (range.getRow() !== 4) return false;
-  const col = range.getColumn();
-  if (col !== PLANNING_DRR_PCT_COL && col !== PLANNING_INTERNAL_ADS_COL) return false;
-
-  const sheet = range.getSheet();
-  const usePercent = col === PLANNING_DRR_PCT_COL;
-  sheet.getRange(4, PLANNING_DRR_PCT_COL).setValue(usePercent);
-  sheet.getRange(4, PLANNING_INTERNAL_ADS_COL).setValue(!usePercent);
-  saveManualValueToApi_(
-    PLANNING_SETTINGS_ENTITY,
-    PLANNING_SETTINGS_KEY,
-    PLANNING_DRR_MODE_FIELD,
-    getPlanningSelectedMonthStart_(sheet),
-    usePercent ? 'percent' : 'fixed'
-  );
-  return true;
-}
-
 function syncPlanningManualMetricEdit_(e) {
   const range = e.range;
   const firstRow = range.getRow();
@@ -678,7 +653,6 @@ function syncPlanningManualMetricEdit_(e) {
   const fieldByCol = {};
   fieldByCol[PLANNING_AVG_CHECK_COL] = 'avg_check';
   fieldByCol[PLANNING_BUYOUT_PCT_COL] = 'buyout_pct';
-  fieldByCol[PLANNING_DRR_PCT_COL] = 'drr_pct';
   fieldByCol[PLANNING_INTERNAL_ADS_COL] = 'internal_ads';
   fieldByCol[PLANNING_EXTERNAL_ADS_COL] = 'external_ads';
 
@@ -776,8 +750,8 @@ function getPlanningVariantKey_(sheet, row) {
  * last row that has a non-empty B-column (image formula) and pushes:
  *   - 'month_plan_qty' (column I) to API
  *   - 'day_01' .. 'day_31' (columns J..AN) to API
- *   - 'avg_check', 'buyout_pct', 'drr_pct', 'internal_ads', 'external_ads'
- *   - expense values from BF for the selected month
+ *   - 'avg_check', 'buyout_pct', 'internal_ads', 'external_ads'
+ *   - expense values from BE for the selected month
  *
  * Use case: after the workbook was opened for the first time,
  * triggers may not have caught individual edits, so the DB is missing
@@ -846,11 +820,10 @@ function syncPlanningSheetToDb() {
       pushedFields += 1;
     }
 
-    // 3) Per-row metrics (avg_check, buyout_pct, drr_pct, internal_ads, external_ads)
+    // 3) Per-row metrics (avg_check, buyout_pct, internal_ads, external_ads)
     const fieldByCol = {};
     fieldByCol[PLANNING_AVG_CHECK_COL] = 'avg_check';
     fieldByCol[PLANNING_BUYOUT_PCT_COL] = 'buyout_pct';
-    fieldByCol[PLANNING_DRR_PCT_COL] = 'drr_pct';
     fieldByCol[PLANNING_INTERNAL_ADS_COL] = 'internal_ads';
     fieldByCol[PLANNING_EXTERNAL_ADS_COL] = 'external_ads';
     for (const colStr in fieldByCol) {
@@ -889,24 +862,6 @@ function syncPlanningSheetToDb() {
     'Готово: синхронизировано ' + pushedRows + ' строк (' + pushedFields +
     ' полей). Пропущено строк без идентификатора: ' + skippedRows + '.'
   );
-}
-
-function restorePlanningInternalAdsFormulas_(sheet) {
-  const lastRow = Math.max(sheet.getLastRow(), PLANNING_FIRST_DATA_ROW);
-  const formulas = [];
-  for (let row = PLANNING_FIRST_DATA_ROW; row <= lastRow; row += 1) {
-    formulas.push(['=IFERROR(ROUND($AW' + row + '*$AR' + row + ';0);0)']);
-  }
-  sheet
-    .getRange(PLANNING_FIRST_DATA_ROW, PLANNING_INTERNAL_ADS_COL, formulas.length, 1)
-    .setFormulas(formulas);
-}
-
-function freezePlanningInternalAdsValues_(sheet) {
-  const lastRow = Math.max(sheet.getLastRow(), PLANNING_FIRST_DATA_ROW);
-  const range = sheet.getRange(PLANNING_FIRST_DATA_ROW, PLANNING_INTERNAL_ADS_COL, lastRow - PLANNING_FIRST_DATA_ROW + 1, 1);
-  range.setValues(range.getValues());
-  range.setNumberFormat('#,##0" руб"');
 }
 
 function distributePlanningMonthPlan_(sheet, row, daysInMonth) {
