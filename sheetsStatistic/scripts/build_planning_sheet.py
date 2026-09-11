@@ -452,17 +452,10 @@ def _my_products_lookup_formula(row: int, target_col: str, fallback: Any = 0) ->
 
 def _my_products_average_cost_formula(row: int) -> str:
     return (
-        f'=IFERROR('
-        f'AVERAGE('
-        f'FILTER('
+        f'=IFERROR(AVERAGE(FILTER('
         f"'Мои товары'!$O$4:$O;"
         f"'Мои товары'!$M$4:$M=$C{row};"
-        f"'Мои товары'!$O$4:$O<>\"\";"
-        f"(('Мои товары'!$P$4:$P=TRUE)+('Мои товары'!$P$4:$P=\"\"))>0"
-        f')'
-        f');'
-        f'0'
-        f')'
+        f"'Мои товары'!$O$4:$O<>\"\"));\"\")"
     )
 
 

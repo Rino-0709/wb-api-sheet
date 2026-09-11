@@ -45,15 +45,6 @@ const MY_PRODUCTS_GROUP_START_COL = 5; // E
 const MY_PRODUCTS_GROUP_END_COL = 7; // G
 const MY_PRODUCTS_CURRENT_COST_COL = 15; // O
 const MY_PRODUCTS_ACTIVE_COL = 16; // P
-const MY_PRODUCTS_COST_INPUT_COL = 17; // Q
-const MY_PRODUCTS_DATE_INPUT_COL = 18; // R
-const MY_PRODUCTS_HISTORY_START_COL = 19; // S
-const MY_PRODUCTS_MIN_HISTORY_END_COL = 20; // T
-const MY_PRODUCTS_HISTORY_GROUP_START_COL = 17; // Q
-const MY_PRODUCTS_HELPER_HEADER = 'Для выбора';
-const MY_PRODUCTS_HELPER_MIN_COL = 51; // AY
-const PRODUCT_COST_FIELD_KEY = 'cost';
-
 const EXTERNAL_MANUAL_FIRST_DATA_ROW = 5;
 const EXTERNAL_MANUAL_LAST_COL = 13; // M
 const EXTERNAL_MANUAL_SEPARATOR_COL = 10; // J
@@ -93,7 +84,7 @@ function onOpen() {
     .addToUi();
   loadManualInputsFromStorage();
   const productsSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MY_PRODUCTS_SHEET);
-  if (productsSheet) refreshMyProductsCostHistoryVisibility_(productsSheet);
+  if (productsSheet) setupMyProductsCurrentCosts_(productsSheet);
   refreshClusterSelectorValidation_();
   restoreSkuStatusFormula_();
 }
@@ -117,7 +108,7 @@ function installWorkbookTriggers() {
   }
   SpreadsheetApp.getUi().alert(
     'Таблица включена. Для полного функционала заполните:\n' +
-    '• на листе «Мои товары» — историю себестоимостей и склейки\n' +
+    '• на листе «Мои товары» — себестоимость в столбце O и склейки\n' +
     '• на листе «Внешняя реклама и самовыкупы» — ваши ручные данные\n' +
     '• на листе «Планирование» — плановые значения'
   );
@@ -402,33 +393,18 @@ function parsePlanFactSelectorDate_(sheet) {
 
 function syncMyProductsCostEdit_(e) {
   const range = e.range;
-  const sheet = range.getSheet();
-  const firstRow = range.getRow();
-  const lastRow = range.getLastRow();
-  const firstCol = range.getColumn();
-  const lastCol = range.getLastColumn();
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  const touchesInputCols = firstCol <= MY_PRODUCTS_DATE_INPUT_COL && lastCol >= MY_PRODUCTS_COST_INPUT_COL;
-  const touchesHistoryCols = firstCol <= historyEndCol && lastCol >= MY_PRODUCTS_HISTORY_START_COL;
-
-  if (lastRow < MY_PRODUCTS_FIRST_DATA_ROW) return false;
-  if (!touchesInputCols && !touchesHistoryCols) return false;
-
-  let handled = false;
-  for (let row = Math.max(firstRow, MY_PRODUCTS_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-    if (touchesInputCols) {
-      const rowHandled = processMyProductsCostRow_(sheet, row);
-      handled = rowHandled || handled;
-      if (rowHandled) {
-        handled = syncMyProductsHistoryRowToApi_(sheet, row) || handled;
-        continue;
-      }
-    }
-    if (touchesHistoryCols) {
-      handled = syncMyProductsHistoryRowToApi_(sheet, row) || handled;
-    }
+  if (!rangeIntersects_(range, MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_CURRENT_COST_COL,
+      range.getLastRow(), MY_PRODUCTS_CURRENT_COST_COL)) return false;
+  SpreadsheetApp.flush();
+  // Refresh from current O values, including clearing a value or entering zero.
+  refreshDateDependentFromApi_();
+  refreshPlanningFromApi_();
+  refreshPlanFactFromApi_();
+  if (rangeIntersects_(range, MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_GROUP_START_COL,
+      range.getLastRow(), MY_PRODUCTS_ACTIVE_COL)) {
+    refreshClusterSelectorValidation_();
   }
-  return handled;
+  return true;
 }
 
 function syncMyProductsClusterEdit_(e) {
@@ -509,291 +485,56 @@ function normalizeClusterActiveFlag_(value) {
     normalized !== 'no';
 }
 
-function processMyProductsCostRow_(sheet, row) {
-  const inputRange = sheet.getRange(row, MY_PRODUCTS_COST_INPUT_COL, 1, 2);
-  const inputValues = inputRange.getValues()[0];
-  const cost = inputValues[0];
-  const costDate = inputValues[1];
-  if (cost === '' || costDate === '') return false;
-
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  const historyWidth = historyEndCol - MY_PRODUCTS_HISTORY_START_COL + 1;
-  const historyRange = sheet.getRange(row, MY_PRODUCTS_HISTORY_START_COL, 1, historyWidth);
-  const historyValues = historyRange.getValues()[0];
-  const costDateKey = toDateKey_(costDate);
-  if (!costDateKey) {
-    setMyProductsCostInputError_(sheet, row, 'Введите корректную дату себестоимости.');
-    return true;
-  }
-
-  const latestHistoryDateKey = getMyProductsLatestHistoryDateKey_(historyValues);
-  if (latestHistoryDateKey && costDateKey <= latestHistoryDateKey) {
-    setMyProductsCostInputError_(
-      sheet,
-      row,
-      'Дата новой себестоимости не может быть раньше или совпадать с последней сохранённой датой: ' +
-        formatDateKeyRu_(latestHistoryDateKey)
-    );
-    return true;
-  }
-
-  clearMyProductsCostInputError_(sheet, row);
-  ensureMyProductsHistoryCapacity_(sheet, row);
-  const nextHistoryEndCol = getMyProductsHistoryEndCol_(sheet);
-  const nextHistoryWidth = nextHistoryEndCol - MY_PRODUCTS_HISTORY_START_COL + 1;
-  const nextHistoryRange = sheet.getRange(row, MY_PRODUCTS_HISTORY_START_COL, 1, nextHistoryWidth);
-  const nextHistoryValues = nextHistoryRange.getValues()[0];
-  const compactHistory = compactCostHistoryPairs_(nextHistoryValues);
-  const nextHistory = [cost, costDate].concat(compactHistory).slice(0, nextHistoryWidth);
-  nextHistoryRange.setValues([nextHistory]);
-  inputRange.clearContent();
-
-  sheet.getRange(row, MY_PRODUCTS_CURRENT_COST_COL).setFormula(myProductsCurrentCostFormula_(row));
-  refreshMyProductsCostHistoryVisibility_(sheet);
-
-  const entityKey = getMyProductsVariantKey_(sheet, row);
-  if (entityKey) {
-    saveManualValueToApi_('product_variant', entityKey, PRODUCT_COST_FIELD_KEY, costDate, cost);
-  }
-  return true;
-}
-
-function compactCostHistoryPairs_(values) {
-  const result = [];
-  for (let idx = 0; idx < values.length; idx += 2) {
-    const cost = values[idx];
-    const costDate = values[idx + 1];
-    if (cost === '' || cost === null || costDate === '' || costDate === null) continue;
-    result.push(cost, costDate);
-  }
-  while (result.length < values.length) result.push('');
-  return result.slice(0, values.length);
-}
-
-function getMyProductsLatestHistoryDateKey_(values) {
-  let latest = '';
-  for (let idx = 1; idx < values.length; idx += 2) {
-    const dateKey = toDateKey_(values[idx]);
-    if (dateKey && (!latest || dateKey > latest)) latest = dateKey;
-  }
-  return latest;
-}
-
-function formatDateKeyRu_(dateKey) {
-  if (!dateKey) return '';
-  const parts = String(dateKey).split('-');
-  if (parts.length !== 3) return String(dateKey);
-  return parts[2] + '.' + parts[1] + '.' + parts[0];
-}
-
-function setMyProductsCostInputError_(sheet, row, message) {
-  sheet.getRange(row, MY_PRODUCTS_DATE_INPUT_COL).setNote(message);
-  SpreadsheetApp.getActiveSpreadsheet().toast(message, 'Мои товары', 5);
-}
-
-function clearMyProductsCostInputError_(sheet, row) {
-  sheet.getRange(row, MY_PRODUCTS_DATE_INPUT_COL).clearNote();
-}
-
-function setMyProductsHistoryError_(sheet, row, col, message) {
-  sheet.getRange(row, col).setNote(message);
-  SpreadsheetApp.getActiveSpreadsheet().toast(message, 'Мои товары', 5);
-}
-
-function clearMyProductsHistoryErrors_(sheet, row) {
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  if (historyEndCol < MY_PRODUCTS_HISTORY_START_COL) return;
-  sheet.getRange(row, MY_PRODUCTS_HISTORY_START_COL, 1, historyEndCol - MY_PRODUCTS_HISTORY_START_COL + 1).clearNote();
-}
-
-function parseMyProductsHistoryCost_(value) {
-  if (typeof value === 'number') return value;
-  if (value === '' || value === null) return NaN;
-  return Number(String(value).replace(',', '.').replace(/\s+/g, ''));
-}
-
-function collectMyProductsHistoryPayload_(sheet, row) {
-  const nmId = getMyProductsNmId_(sheet, row);
-  if (!nmId) return { skip: true, entries: [] };
-
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  const historyWidth = historyEndCol - MY_PRODUCTS_HISTORY_START_COL + 1;
-  if (historyWidth <= 0) return { nmId: nmId, entries: [] };
-
-  const historyValues = sheet.getRange(row, MY_PRODUCTS_HISTORY_START_COL, 1, historyWidth).getValues()[0];
-  const seenDateKeys = {};
-  const entries = [];
-  for (let idx = 0; idx < historyValues.length; idx += 2) {
-    const cost = historyValues[idx];
-    const costDate = historyValues[idx + 1];
-    const costCol = MY_PRODUCTS_HISTORY_START_COL + idx;
-    const dateCol = costCol + 1;
-    const costBlank = cost === '' || cost === null;
-    const dateBlank = costDate === '' || costDate === null;
-
-    if (costBlank && dateBlank) continue;
-    if (costBlank || dateBlank) {
-      return {
-        nmId: nmId,
-        error: 'В истории себестоимости каждая запись должна содержать и цену, и дату.',
-        errorCol: dateBlank ? dateCol : costCol,
-      };
-    }
-
-    const costNum = parseMyProductsHistoryCost_(cost);
-    if (!isFinite(costNum) || costNum < 0) {
-      return {
-        nmId: nmId,
-        error: 'Введите корректную неотрицательную себестоимость.',
-        errorCol: costCol,
-      };
-    }
-
-    const dateKey = toDateKey_(costDate);
-    if (!dateKey) {
-      return {
-        nmId: nmId,
-        error: 'Введите корректную дату себестоимости.',
-        errorCol: dateCol,
-      };
-    }
-    if (seenDateKeys[dateKey]) {
-      return {
-        nmId: nmId,
-        error: 'В истории себестоимости не может быть двух записей на одну и ту же дату: ' + formatDateKeyRu_(dateKey),
-        errorCol: dateCol,
-      };
-    }
-    seenDateKeys[dateKey] = true;
-    entries.push({
-      nm_id: nmId,
-      effective_date: dateKey,
-      cost: costNum,
-    });
-  }
-
-  return {
-    nmId: nmId,
-    entries: entries,
-  };
-}
-
-function getMyProductsNmId_(sheet, row) {
-  const nmIdRaw = sheet.getRange(row, 8).getDisplayValue();
-  const nmId = parseInt(String(nmIdRaw).replace(/\s+/g, ''), 10);
-  if (!nmId || Number.isNaN(nmId) || nmId <= 0) return 0;
-  return nmId;
-}
-
-function syncMyProductsHistoryRowToApi_(sheet, row) {
-  const config = getApiConfig_();
-  if (!config) return false;
-
-  const payload = collectMyProductsHistoryPayload_(sheet, row);
-  if (payload.skip) return false;
-  if (payload.error) {
-    clearMyProductsHistoryErrors_(sheet, row);
-    setMyProductsHistoryError_(sheet, row, payload.errorCol || MY_PRODUCTS_DATE_INPUT_COL, payload.error);
-    return true;
-  }
-
-  clearMyProductsHistoryErrors_(sheet, row);
-  try {
-    postJsonApi_('/api/v1/sheets/save-cost-history', {
-      spreadsheet_id: SpreadsheetApp.getActiveSpreadsheet().getId(),
-      replace_per_nm: true,
-      replace_nm_id: payload.nmId,
-      entries: payload.entries || [],
-    });
-    return true;
-  } catch (err) {
-    PropertiesService.getScriptProperties().setProperty(
-      '_last_cost_history_error',
-      err.message + ' nm=' + payload.nmId + ' | ' + new Date().toISOString()
-    );
-    return false;
-  }
-}
-
-function ensureMyProductsHistoryCapacity_(sheet, row) {
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  const historyWidth = historyEndCol - MY_PRODUCTS_HISTORY_START_COL + 1;
-  if (historyWidth < 2) return;
-
-  const historyValues = sheet
-    .getRange(row, MY_PRODUCTS_HISTORY_START_COL, 1, historyWidth)
-    .getValues()[0];
-  const compactHistory = compactCostHistoryPairs_(historyValues);
-  const filledWidth = compactHistory.filter(function(value) {
-    return value !== '' && value !== null;
-  }).length;
-
-  // We need two free cells for the previous newest pair after Q:R becomes S:T.
-  if (filledWidth <= historyWidth - 2) return;
-
-  const helperCol = getMyProductsHelperCol_(sheet);
-  sheet.insertColumnsBefore(helperCol, 2);
-  const newHistoryStartCol = helperCol;
-  const formatSourceCol = Math.max(MY_PRODUCTS_HISTORY_START_COL, helperCol - 2);
-  sheet
-    .getRange(1, formatSourceCol, Math.max(sheet.getMaxRows(), 3), 2)
-    .copyTo(sheet.getRange(1, newHistoryStartCol, Math.max(sheet.getMaxRows(), 3), 2), { formatOnly: true });
-  sheet.getRange(3, newHistoryStartCol, 1, 2).setValues([['Себестоимость', 'Дата']]);
-  sheet.getRange(MY_PRODUCTS_FIRST_DATA_ROW, newHistoryStartCol + 1, Math.max(sheet.getLastRow() - MY_PRODUCTS_FIRST_DATA_ROW + 1, 1), 1)
-    .setNumberFormat('dd.mm.yyyy');
-}
-
-function getMyProductsHelperCol_(sheet) {
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  return Math.max(MY_PRODUCTS_HELPER_MIN_COL, historyEndCol + 1);
-}
-
-function getMyProductsHistoryEndCol_(sheet) {
-  const lastCol = Math.max(sheet.getLastColumn(), MY_PRODUCTS_MIN_HISTORY_END_COL);
-  const headers = sheet.getRange(3, MY_PRODUCTS_COST_INPUT_COL, 1, lastCol - MY_PRODUCTS_COST_INPUT_COL + 1).getDisplayValues()[0];
-  let historyEndCol = MY_PRODUCTS_MIN_HISTORY_END_COL;
-  for (let offset = 2; offset + 1 < headers.length; offset += 2) {
-    const costHeader = String(headers[offset] || '').trim();
-    const dateHeader = String(headers[offset + 1] || '').trim();
-    if (costHeader !== 'Себестоимость' || dateHeader !== 'Дата') break;
-    historyEndCol = MY_PRODUCTS_COST_INPUT_COL + offset + 1;
-  }
-  return historyEndCol;
-}
-
-function getMyProductsVariantKey_(sheet, row) {
-  const barcode = String(sheet.getRange(row, 2).getDisplayValue()).trim();
-  const nmId = String(sheet.getRange(row, 8).getDisplayValue()).trim();
-  const vendor = String(sheet.getRange(row, 13).getDisplayValue()).trim();
-  const size = String(sheet.getRange(row, 14).getDisplayValue()).trim();
-  if (!nmId) return '';
-  if (barcode) return nmId + '|barcode:' + barcode;
-  return nmId + '|vendor:' + vendor + '|size:' + size;
-}
-
-function myProductsCurrentCostFormula_(row) {
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MY_PRODUCTS_SHEET);
-  const historyEndCol = sheet ? getMyProductsHistoryEndCol_(sheet) : MY_PRODUCTS_MIN_HISTORY_END_COL;
-  const cells = ['Q' + row];
-  for (let col = MY_PRODUCTS_HISTORY_START_COL; col <= historyEndCol; col += 2) {
-    cells.push(columnLetter_(col) + row);
-  }
-  const arrayExpr = '{' + cells.join(';') + '}';
-  return '=IFERROR(INDEX(FILTER(' + arrayExpr + ';' + arrayExpr + '<>"");1);"")';
-}
-
-function refreshMyProductsCostHistoryVisibility_(sheet) {
-  const historyEndCol = getMyProductsHistoryEndCol_(sheet);
-  if (historyEndCol >= MY_PRODUCTS_COST_INPUT_COL) {
-    sheet.showColumns(MY_PRODUCTS_COST_INPUT_COL, historyEndCol - MY_PRODUCTS_COST_INPUT_COL + 1);
-  }
-  for (let col = MY_PRODUCTS_DATE_INPUT_COL; col <= historyEndCol; col += 2) {
-    sheet
-      .getRange(MY_PRODUCTS_FIRST_DATA_ROW, col, Math.max(sheet.getLastRow() - MY_PRODUCTS_FIRST_DATA_ROW + 1, 1), 1)
-      .setNumberFormat('dd.mm.yyyy');
-  }
+function setupMyProductsCurrentCosts_(sheet) {
   applyMyProductsActiveCheckboxValidation_(sheet);
-  applyMyProductsDateInputValidation_(sheet);
+  const rowCount = sheet.getMaxRows() - MY_PRODUCTS_FIRST_DATA_ROW + 1;
+  if (rowCount <= 0) return;
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireNumberGreaterThanOrEqualTo(0)
+    .setAllowInvalid(false)
+    .build();
+  sheet.getRange(MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_CURRENT_COST_COL, rowCount, 1)
+    .setDataValidation(rule)
+    .setNumberFormat('0.00');
+}
+
+// Run once in the template BEFORE manually deleting any history columns.
+function prepareMyProductsCurrentCosts() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MY_PRODUCTS_SHEET);
+  if (!sheet) throw new Error('Лист "Мои товары" не найден.');
+  if (sheet.getMaxColumns() >= 50) {
+    const headers = sheet.getRange('S3:AX3').getDisplayValues()[0];
+    const hasHistory = headers.some((value) => String(value).trim() === 'Себестоимость');
+    if (hasHistory) {
+      if (sheet.getMaxColumns() >= 52) {
+        const extraHeaders = sheet.getRange('AY3:AZ3').getDisplayValues()[0];
+        if (String(extraHeaders[0]).trim() === 'Себестоимость' &&
+            String(extraHeaders[1]).trim() === 'Дата') {
+          throw new Error('История расширена за AX. Требуется отдельный перенос.');
+        }
+      }
+      for (let idx = 0; idx < headers.length; idx += 2) {
+        if (String(headers[idx]).trim() !== 'Себестоимость' ||
+            String(headers[idx + 1]).trim() !== 'Дата') {
+          throw new Error('Не удалось распознать историю S:AX. Столбцы не удалены.');
+        }
+      }
+      const rowCount = sheet.getLastRow() - MY_PRODUCTS_FIRST_DATA_ROW + 1;
+      if (rowCount > 0) {
+        const costs = sheet.getRange(MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_CURRENT_COST_COL, rowCount, 1);
+        const values = costs.getValues();
+        if (values.some((row) => row[0] !== '' &&
+            (typeof row[0] !== 'number' || !isFinite(row[0]) || row[0] < 0))) {
+          throw new Error('В O есть некорректная себестоимость. Столбцы не удалены.');
+        }
+        // Freeze formulas before removing their source columns.
+        costs.setValues(values);
+        SpreadsheetApp.flush();
+      }
+      sheet.deleteColumns(17, 34);
+    }
+  }
+  setupMyProductsCurrentCosts_(sheet);
 }
 
 function applyMyProductsActiveCheckboxValidation_(sheet) {
@@ -806,30 +547,6 @@ function applyMyProductsActiveCheckboxValidation_(sheet) {
   sheet
     .getRange(MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_ACTIVE_COL, rowCount, 1)
     .setDataValidation(rule);
-}
-
-function applyMyProductsDateInputValidation_(sheet) {
-  if (!sheet) return;
-  const rowCount = Math.max(sheet.getMaxRows() - MY_PRODUCTS_FIRST_DATA_ROW + 1, 1);
-  const rule = SpreadsheetApp.newDataValidation()
-    .requireDate()
-    .setAllowInvalid(false)
-    .build();
-  sheet
-    .getRange(MY_PRODUCTS_FIRST_DATA_ROW, MY_PRODUCTS_DATE_INPUT_COL, rowCount, 1)
-    .setDataValidation(rule)
-    .setNumberFormat('dd.mm.yyyy');
-}
-
-function columnLetter_(col) {
-  let result = '';
-  let current = col;
-  while (current > 0) {
-    const mod = (current - 1) % 26;
-    result = String.fromCharCode(65 + mod) + result;
-    current = Math.floor((current - mod) / 26);
-  }
-  return result;
 }
 
 function loadManualInputsFromStorage() {
@@ -994,7 +711,7 @@ function restorePlanningCostFormulas_(sheet, firstRow, lastRow) {
 }
 
 function planningCostFormula_(row) {
-  return '=IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=$C' + row + ';\'Мои товары\'!$O$4:$O<>"";((\'Мои товары\'!$P$4:$P=TRUE)+(\'Мои товары\'!$P$4:$P=""))>0));0)';
+  return '=IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=$C' + row + ';\'Мои товары\'!$O$4:$O<>""));"")';
 }
 
 function syncPlanningExpenseEdit_(e) {

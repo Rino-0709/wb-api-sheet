@@ -43,6 +43,26 @@ Wildberries data is collected into PostgreSQL. Reports are rebuilt from stored
 metrics and manual inputs. RNP profit and ROI calculations do not deduct tax
 in this version.
 
+## Current product costs
+
+Enter current unit costs directly in `Мои товары!O4:O`, without dates.
+The same current cost applies to every report day, including past periods.
+Article costs are the arithmetic mean across all sizes (including inactive
+sizes): zero is a valid cost; blank cells are excluded from the average.
+If all sizes are blank, the cost remains unspecified. Editing or clearing O
+refreshes RNP, Planning and Plan/Fact from stored data, without refetching WB.
+
+History columns Q:AX and the `/save-cost-history` endpoint are no longer used.
+The legacy database table and migrations are retained, but not read or written.
+
+Before using the new template, upload `google_apps_script/manual_storage_sync.gs`
+and run `prepareMyProductsCurrentCosts` once in Apps Script. It freezes existing
+O formulas as values before deleting recognized Q:AX history columns, preserving
+helper columns to their right. Do not manually delete history before this step.
+The function is safe to run again after conversion. A customized or expanded
+history layout must be reviewed separately. Clear example costs in the template
+if needed, and install workbook triggers using the sheet menu.
+
 ## Setup
 
 ### 1. Install dependencies

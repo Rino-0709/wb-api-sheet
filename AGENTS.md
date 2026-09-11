@@ -9,6 +9,9 @@
 - After each completed change, run relevant checks, commit, and push to GitHub.
   The user has authorized this workflow; do not request confirmation each time.
 - The shortened version does not account for tax in RNP profit calculations.
+- Product costs come only from 'Мои товары' column O, without effective dates.
+  Average all sizes with a filled cost, including zero; ignore blank costs.
+  Do not read legacy cost history or recreate history columns Q:AX.
 
 ## Infrastructure status
 

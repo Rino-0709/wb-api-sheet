@@ -15,7 +15,6 @@ from database.models import ManualInputValue
 from database.session import get_session
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
-from services.storage.nm_cost_history_db import NmCostHistoryService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 
 
@@ -448,7 +447,7 @@ async def create_rnp_cluster_sheet(
         "'РНП по склейке'!A1",
         "'Мои товары'!B4:P",
         "'РНП по склейке'!E5:ZZ5",
-        "'Мои товары'!A4:AZ",
+        "'Мои товары'!A4:P",
     ]
 
     initial_ranges = await self._run_sync(
@@ -482,20 +481,7 @@ async def create_rnp_cluster_sheet(
         if str(value or "").strip():
             existing_last_used_col_idx = DATE_START - 1 + idx
 
-    def _parse_cost_value(raw_value: Any) -> float | None:
-        if raw_value in ("", None):
-            return None
-        if isinstance(raw_value, (int, float)):
-            value = float(raw_value)
-            return value if value > 0 else None
-        normalized = str(raw_value).replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
-        if not normalized:
-            return None
-        try:
-            value = float(normalized)
-        except ValueError:
-            return None
-        return value if value > 0 else None
+    current_cost_lookup = build_my_products_cost_lookup(cost_rows, date_from, date_to)
 
     selected_member_by_key: dict[tuple[int, str], dict[str, Any]] = {}
     selected_member_order: list[tuple[int, str]] = []
@@ -518,7 +504,6 @@ async def create_rnp_cluster_sheet(
 
         active_raw = row[14] if len(row) > 14 else True
 
-        cost_raw = row[13] if len(row) > 13 else ""
 
 
         nm_id_str = str(nm_id_raw).strip()
@@ -563,8 +548,7 @@ async def create_rnp_cluster_sheet(
                 "barcodes": [],
                 "size": size,
                 "sizes": [],
-                "cost": 0.0,
-                "_cost_values": [],
+                "cost": current_cost_lookup.for_member(nm_id, vendor_code, date_from),
             }
 
         member = selected_member_by_key[member_key]
@@ -572,16 +556,10 @@ async def create_rnp_cluster_sheet(
             member["barcodes"].append(barcode)
         if size and size not in member["sizes"]:
             member["sizes"].append(size)
-        cost_value = _parse_cost_value(cost_raw)
-        if cost_value is not None:
-            member["_cost_values"].append(cost_value)
 
     selected_members: list[dict[str, Any]] = []
     for member_key in selected_member_order:
         member = selected_member_by_key[member_key]
-        cost_values = member.pop("_cost_values", [])
-        if cost_values:
-            member["cost"] = round(sum(cost_values) / len(cost_values), 2)
         selected_members.append(member)
 
     def _parse_manual_number(value: Any) -> float:
@@ -886,7 +864,7 @@ async def create_rnp_cluster_sheet(
         {
             "range": f"'{TECH_SHEET}'!D4",
             "values": [[
-                '=IF(TO_TEXT(\'РНП по склейке\'!$A$1)="";"";ARRAY_CONSTRAIN(MAP(B4:B33;LAMBDA(v;IF(v="";"";IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=v;((TO_TEXT(\'Мои товары\'!$E$4:$E)=TO_TEXT(\'РНП по склейке\'!$A$1))+(TO_TEXT(\'Мои товары\'!$F$4:$F)=TO_TEXT(\'РНП по склейке\'!$A$1))+(TO_TEXT(\'Мои товары\'!$G$4:$G)=TO_TEXT(\'РНП по склейке\'!$A$1)))>0;\'Мои товары\'!$P$4:$P=TRUE;\'Мои товары\'!$O$4:$O<>""));0))));30;1))'
+                '=IF(TO_TEXT(\'РНП по склейке\'!$A$1)="";"";ARRAY_CONSTRAIN(MAP(B4:B33;LAMBDA(v;IF(v="";"";IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=v;\'Мои товары\'!$O$4:$O<>""));""))));30;1))'
             ]],
         },
     ]
@@ -2061,39 +2039,14 @@ async def create_rnp_cluster_sheet(
     ]
     cluster_daily_order_counts: list[float] = []
 
-    member_cost_history_by_day: dict[tuple[int, date], float] = {}
-    my_products_cost_lookup = build_my_products_cost_lookup(cost_rows, date_from, date_to)
-    if selected_group and selected_members:
-        try:
-            member_cost_history_by_day = await NmCostHistoryService().get_costs_for_period(
-                spreadsheet_id=sid,
-                nm_ids=[int(member.get("nm_id") or 0) for member in selected_members],
-                date_from=date_from,
-                date_to=date_to,
-            )
-        except Exception as exc:
-            logger.warning(f"РНП по склейке: failed to load nm_cost_history for cost_sum: {exc}")
-            member_cost_history_by_day = {}
+    my_products_cost_lookup = current_cost_lookup
 
-    def _member_average_cost(member: dict[str, Any]) -> float | None:
-        try:
-            cost_value = float(member.get("cost") or 0.0)
-        except (TypeError, ValueError):
-            return None
-        return cost_value if cost_value > 0 else None
-
-    def _member_cost_for_day(member: dict[str, Any], target_date: date) -> float:
-        nm_id = int(member.get("nm_id") or 0)
-        vendor_code = str(member.get("vendor_code") or "").strip()
-        historical_average = my_products_cost_lookup.for_member(nm_id, vendor_code, target_date)
-        if historical_average is not None and historical_average > 0:
-            return float(historical_average)
-        if nm_id > 0:
-            history_cost = member_cost_history_by_day.get((nm_id, target_date))
-            if history_cost is not None and history_cost > 0:
-                return float(history_cost)
-        average_cost = _member_average_cost(member)
-        return float(average_cost or 0.0)
+    def _member_cost_for_day(member: dict[str, Any], target_date: date) -> float | None:
+        return my_products_cost_lookup.for_member(
+            int(member.get("nm_id") or 0),
+            str(member.get("vendor_code") or "").strip(),
+            target_date,
+        )
 
     finance_totals_by_day: dict[str, dict[str, float]] = {}
     finance_totals_by_nm_day: dict[tuple[int, str], dict[str, float]] = {}
@@ -2204,7 +2157,7 @@ async def create_rnp_cluster_sheet(
                 if nm_id <= 0:
                     continue
                 cost_value = _member_cost_for_day(member, spec["date"])
-                if cost_value <= 0:
+                if cost_value is None:
                     continue
                 day_cost_sum += float(cost_value)
                 has_any_cost = True

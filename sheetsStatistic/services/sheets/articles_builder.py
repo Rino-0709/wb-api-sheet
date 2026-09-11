@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from loguru import logger
@@ -10,7 +10,7 @@ from config import settings
 from database.models import FunnelDaily, SupplierOrderRaw, SupplierSaleRaw, WarehouseSnapshot
 from database.session import get_session
 from services.storage.funnel_db import FunnelDbService
-from services.storage.nm_cost_history_db import NmCostHistoryService
+from services.sheets.my_products_costs import _parse_cost, build_my_products_cost_lookup
 from services.wildberries.images import wb_image_formula
 from utils.date_utils import msk_today
 
@@ -20,18 +20,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
     self = builder
     SHEET_TITLE = "Мои товары"
     FIRST_DATA_ROW = 4
-    INPUT_COST_COL = 17   # Q
-    HISTORY_START_COL = 19  # S
-    MIN_HISTORY_END_COL = 50  # AX
-
-    def _col_letter(n: int) -> str:
-        result = ""
-        while n > 0:
-            n, rem = divmod(n - 1, 26)
-            result = chr(65 + rem) + result
-        return result
-
-    grid_column_count = MIN_HISTORY_END_COL
+    DATA_COL_COUNT = 16
+    LAST_COL_LETTER = "P"
     cluster_sheet_id: int | None = None
     tech_sheet_present = False
     try:
@@ -51,42 +41,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
                     cluster_sheet_id = None
             elif title == "_Технический":
                 tech_sheet_present = True
-            if title == SHEET_TITLE:
-                grid_column_count = max(
-                    int(props.get("gridProperties", {}).get("columnCount", MIN_HISTORY_END_COL) or MIN_HISTORY_END_COL),
-                    MIN_HISTORY_END_COL,
-                )
     except Exception as exc:
-        logger.warning(f"Мои товары: failed to read sheet column count: {exc}")
-
-    history_end_col = MIN_HISTORY_END_COL
-    try:
-        header_resp = await self._run_sync(
-            self._svc.spreadsheets().values().get(
-                spreadsheetId=sid,
-                range=f"'{SHEET_TITLE}'!Q3:{_col_letter(grid_column_count)}3",
-                valueRenderOption="UNFORMATTED_VALUE",
-            ).execute
-        )
-        headers = (header_resp.get("values", [[]]) or [[]])[0]
-        for offset in range(2, len(headers) - 1, 2):
-            cost_header = str(headers[offset] or "").strip()
-            date_header = str(headers[offset + 1] or "").strip()
-            if cost_header != "Себестоимость" or date_header != "Дата":
-                break
-            history_end_col = INPUT_COST_COL + offset + 1
-    except Exception as exc:
-        logger.warning(f"Мои товары: failed to read history headers: {exc}")
-
-    if history_end_col % 2 != 0:
-        history_end_col -= 1
-    HISTORY_VALUE_COL_COUNT = history_end_col - INPUT_COST_COL + 1
-    DATA_COL_COUNT = history_end_col
-    LAST_COL_LETTER = _col_letter(DATA_COL_COUNT)
-    COST_COLS = tuple(
-        [_col_letter(INPUT_COST_COL)]
-        + [_col_letter(col) for col in range(HISTORY_START_COL, history_end_col + 1, 2)]
-    )
+        logger.warning(f"Мои товары: failed to read sheet metadata: {exc}")
 
     def _variant_key(nm_id: Any, barcode: Any = "", vendor: Any = "", size: Any = "") -> str:
         nm_text = str(nm_id or "").strip()
@@ -104,36 +60,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
         return text not in {"false", "0", "нет", "no", "ложь", ""}
 
     def _clean_cost(value: Any) -> Any:
-        if isinstance(value, (int, float)):
-            return round(float(value), 2)
-        normalized = str(value or "").replace(" ", "").replace(",", ".").strip()
-        if not normalized:
-            return ""
-        try:
-            return round(float(normalized), 2)
-        except ValueError:
-            return ""
-
-    def _parse_history_date(value: Any) -> date | None:
-        if isinstance(value, date) and not isinstance(value, datetime):
-            return value
-        if isinstance(value, datetime):
-            return value.date()
-        try:
-            serial = float(value)
-            if 30000 <= serial <= 60000:
-                return date(1899, 12, 30) + timedelta(days=int(serial))
-        except (TypeError, ValueError):
-            pass
-        text = str(value).strip()
-        if not text:
-            return None
-        for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d.%m.%y"):
-            try:
-                return datetime.strptime(text, fmt).date()
-            except ValueError:
-                continue
-        return None
+        parsed = _parse_cost(value)
+        return round(parsed, 2) if parsed is not None else ""
 
     # ── 1. Read existing rows ─────────────────────────────────────────────
     try:
@@ -147,7 +75,7 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
         existing_rows = existing_resp.get("values", [])
     except Exception as exc:
         logger.warning(f"Мои товары: failed to read existing rows: {exc}")
-        existing_rows = []
+        raise  # Never overwrite manual costs after a failed read.
 
     sheet_was_empty = not any(
         len(row) > 7 and str(row[7]).strip() not in ("", "0")  # H column = nm_id
@@ -182,7 +110,6 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
         size = str(row[13]).strip() if len(row) > 13 and row[13] not in ("", None) else ""
         raw_cost = row[14] if len(row) > 14 else ""
         active_value = row[15] if len(row) > 15 and row[15] not in ("", None) else None
-        history_raw = row[16:16 + HISTORY_VALUE_COL_COUNT] if len(row) > 16 else []
         saved = {
             "barcode": barcode,
             "vendor": vendor,
@@ -196,7 +123,6 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
             "decision_days": decision_days,
             "active": (_is_truthy(active_value) if active_value is not None else None),
             "cost": _clean_cost(raw_cost),
-            "history_raw": history_raw,  # raw cost/date pairs as read
         }
         key = _variant_key(nm_id_int, barcode, vendor, size)
         if key not in existing_by_variant:
@@ -345,6 +271,7 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
     # ── 4. Decide row order ──────────────────────────────────────────────
     # Profit lookup (used either as full sort key on first fill, or as
     # tiebreaker for newly-appeared articles).
+    current_cost_lookup = build_my_products_cost_lookup(existing_rows, msk_today(), msk_today())
     profit_by_nm: dict[int, float] = {}
     try:
         funnel_rows = await FunnelDbService().get_rows_upto(sid, msk_today())
@@ -352,8 +279,7 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
             nm_id_int = int(row.nm_id or 0)
             if nm_id_int <= 0:
                 continue
-            saved = existing_by_nmid.get(str(nm_id_int), {})
-            cost = float(saved.get("cost") or 0.0)
+            cost = current_cost_lookup.for_nm(nm_id_int, msk_today()) or 0.0
             profit_by_nm[nm_id_int] = (
                 profit_by_nm.get(nm_id_int, 0.0)
                 + float(row.buyout_sum or 0.0)
@@ -394,7 +320,7 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
         )
         ordered_keys.extend(new_keys)
 
-    # ── 5. Build rows + collect cost history ─────────────────────────────
+    # ── 5. Build rows with manual current costs ─────────────────────────────
     def _photo_formula(nm_id: int) -> str:
         return wb_image_formula(nm_id, image_size="c246x328", height=28, width=21)
 
@@ -405,61 +331,13 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
         text = str(value or "").strip()
         return "-" if text in {"", "0"} else text
 
-    def _current_cost_formula(row_num: int) -> str:
-        cells = ";".join(f"{col}{row_num}" for col in COST_COLS)
-        return f'=IFERROR(INDEX(FILTER({{{cells}}};{{{cells}}}<>"");1);"")'
-
-    def _normalize_history(saved_history_raw: list[Any]) -> list[Any]:
-        """
-        Pad/truncate saved Q:last-history-col values to the current history width.
-        Drops pairs where either cost or date is empty, then prepends an empty
-        Q:R input buffer.
-        """
-        target_len = HISTORY_VALUE_COL_COUNT
-        normalized = list(saved_history_raw or [])
-        if len(normalized) < target_len:
-            normalized.extend(["" for _ in range(target_len - len(normalized))])
-        normalized = normalized[:target_len]
-        # If something was sitting in Q/R (input buffer) — promote it to be the
-        # newest history pair (the same logic Apps Script applies on edit).
-        if any(value not in ("", None) for value in normalized[:2]):
-            normalized = ["", ""] + normalized[:target_len - 2]
-        # Compact: keep only valid (cost, date) pairs.
-        valid_pairs: list[Any] = []
-        for idx in range(2, target_len, 2):
-            cost_value = normalized[idx]
-            date_value = normalized[idx + 1] if idx + 1 < target_len else ""
-            if cost_value in ("", None) or date_value in ("", None):
-                continue
-            valid_pairs.extend([cost_value, date_value])
-        result = ["", ""] + valid_pairs
-        while len(result) < target_len:
-            result.append("")
-        return result[:target_len]
-
     article_rows: list[list[Any]] = []
-    cost_history_entries: list[tuple[int, date, float]] = []
-    for row_offset, key in enumerate(ordered_keys):
+    for key in ordered_keys:
         article = articles_by_key[key]
         nm_id_int = int(article["nm_id"])
-        row_num = FIRST_DATA_ROW + row_offset
         saved = existing_by_variant.get(key) or existing_by_nmid.get(str(nm_id_int), {})
-        history = _normalize_history(list(saved.get("history_raw") or []))
-
-        # Collect (nm_id, date, cost) pairs for the DB.
-        for pair_idx in range(2, len(history), 2):
-            cost_raw = history[pair_idx]
-            date_raw = history[pair_idx + 1] if pair_idx + 1 < len(history) else ""
-            if cost_raw in ("", None) or date_raw in ("", None):
-                continue
-            try:
-                cost_value = float(str(cost_raw).replace(",", ".").replace(" ", ""))
-            except (TypeError, ValueError):
-                continue
-            date_obj = _parse_history_date(date_raw)
-            if date_obj is None:
-                continue
-            cost_history_entries.append((nm_id_int, date_obj, cost_value))
+        # New sizes must not inherit another size's manual cost.
+        variant_cost = existing_by_variant.get(key, {}).get("cost", "")
 
         default_active = True
         if recent_activity_window_loaded:
@@ -480,9 +358,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
             saved.get("decision_days", ""),                 # L
             article.get("vendor", ""),                      # M
             _display_size(article.get("size", "")),         # N
-            _current_cost_formula(row_num),                 # O
+            variant_cost,                                  # O: manual cost, including zero
             (default_active if saved_active is None else bool(saved_active)),  # P
-            *history,                                       # Q..last-history-col
         ])
         # Pad to exactly DATA_COL_COUNT just in case.
         if len(article_rows[-1]) < DATA_COL_COUNT:
@@ -514,11 +391,11 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
                         "sheetId": sheet_id,
                         "startRowIndex": 3,        # row 4 (0-based)
                         "endRowIndex": end_row,
-                        "startColumnIndex": 17,    # column R (0-based)
-                        "endColumnIndex": 18,
+                        "startColumnIndex": 14,    # column O (0-based)
+                        "endColumnIndex": 15,
                     },
                     "rule": {
-                        "condition": {"type": "DATE_IS_VALID"},
+                        "condition": {"type": "NUMBER_GREATER_THAN_EQ", "values": [{"userEnteredValue": "0"}]},
                         "strict": True,
                         "showCustomUi": True,
                     },
@@ -540,9 +417,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
             }
         }
     ]
-    if article_rows:
-        p_end_row = max(4 + len(article_rows), target_row_count)
-        structural_requests.extend(_my_products_validation_requests(p_end_row))
+    p_end_row = max(4 + len(article_rows), target_row_count)
+    structural_requests.extend(_my_products_validation_requests(p_end_row))
 
     if cluster_sheet_id is not None:
         structural_requests.append({
@@ -578,23 +454,16 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
     except Exception as exc:
         logger.warning(f"Мои товары: failed to apply structural updates: {exc}")
 
-    # Clear the existing data area so old rows don't linger if the article
-    # count shrunk. Header (rows 1-3) is never touched.
-    try:
-        await self._run_sync(
-            self._svc.spreadsheets().values().clear(
-                spreadsheetId=sid,
-                range=f"'{SHEET_TITLE}'!A4:{LAST_COL_LETTER}",
-            ).execute
-        )
-    except Exception as exc:
-        logger.warning(f"Мои товары: failed to clear data area: {exc}")
-
-    # ── Write the data rows ──────────────────────────────────────────────
-    if article_rows:
+    # Replace rows and clear the obsolete tail in one write. Never clear O
+    # before the replacement succeeds: it is now the sole source of costs.
+    rows_to_write = article_rows + [
+        [""] * DATA_COL_COUNT
+        for _ in range(max(0, len(existing_rows) - len(article_rows)))
+    ]
+    if rows_to_write:
         values_payload = [{
             "range": f"'{SHEET_TITLE}'!A4",
-            "values": article_rows,
+            "values": rows_to_write,
         }]
         if tech_sheet_present:
             values_payload.append({
@@ -626,20 +495,6 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
             )
         except Exception as exc:
             logger.warning(f"Мои товары: failed to re-apply checkbox validation: {exc}")
-
-    # ── 7. Sync nm_cost_history ──────────────────────────────────────────
-    try:
-        saved_count = await NmCostHistoryService().replace_all(
-            spreadsheet_id=sid,
-            entries=cost_history_entries,
-            telegram_id=getattr(self, "_telegram_id", None),
-        )
-        logger.info(
-            f"nm_cost_history: synced {saved_count} entries "
-            f"from '{SHEET_TITLE}'"
-        )
-    except Exception as exc:
-        logger.warning(f"nm_cost_history: full sync skipped: {exc}")
 
     logger.success(
         f"Мои товары: refreshed {len(article_rows)} articles "

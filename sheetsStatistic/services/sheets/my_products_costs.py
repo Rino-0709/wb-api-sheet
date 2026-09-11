@@ -2,15 +2,14 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
+from math import isfinite
 from typing import Any
 
 
 NM_ID_COL = 7       # H
 VENDOR_COL = 12     # M
 CURRENT_COST_COL = 14  # O
-ACTIVE_COL = 15     # P
-HISTORY_FIRST_COL = 16  # Q, then S/U/... after the temporary input pair
 
 
 def _parse_cost(value: Any) -> float | None:
@@ -18,7 +17,7 @@ def _parse_cost(value: Any) -> float | None:
         return None
     if isinstance(value, (int, float)):
         parsed = float(value)
-        return parsed if parsed > 0 else None
+        return parsed if isfinite(parsed) and parsed >= 0 else None
     text = str(value or "").replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
     if not text:
         return None
@@ -26,32 +25,7 @@ def _parse_cost(value: Any) -> float | None:
         parsed = float(text)
     except ValueError:
         return None
-    return parsed if parsed > 0 else None
-
-
-def _parse_date(value: Any) -> date | None:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        # Google Sheets serial date, 1899-12-30 epoch.
-        try:
-            return (datetime(1899, 12, 30) + timedelta(days=float(value))).date()
-        except (OverflowError, ValueError):
-            return None
-    text = str(value or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y/%m/%d", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
-    except ValueError:
-        return None
+    return parsed if isfinite(parsed) and parsed >= 0 else None
 
 
 def _parse_nm_id(value: Any) -> int:
@@ -62,23 +36,6 @@ def _parse_nm_id(value: Any) -> int:
         return int(float(text))
     except (TypeError, ValueError):
         return 0
-
-
-def _is_active(value: Any) -> bool:
-    text = str(value or "").strip().lower()
-    if not text:
-        return True
-    return text not in {"false", "0", "нет", "no", "ложь"}
-
-
-def _cost_on_day(history: list[tuple[date, float]], day: date) -> float | None:
-    result: float | None = None
-    for effective_date, cost in history:
-        if effective_date <= day:
-            result = cost
-        else:
-            break
-    return result
 
 
 def _average(values: list[float]) -> float:
@@ -131,35 +88,16 @@ def build_my_products_cost_lookup(
     days = [date_from + timedelta(days=offset) for offset in range((date_to - date_from).days + 1)]
 
     for row in rows or []:
-        if not _is_active(row[ACTIVE_COL] if len(row) > ACTIVE_COL else ""):
-            continue
         nm_id = _parse_nm_id(row[NM_ID_COL] if len(row) > NM_ID_COL else "")
         vendor = str(row[VENDOR_COL] if len(row) > VENDOR_COL else "").strip().lower()
         if nm_id <= 0 and not vendor:
             continue
 
-        history: list[tuple[date, float]] = []
-        for idx in range(HISTORY_FIRST_COL, len(row) - 1, 2):
-            cost = _parse_cost(row[idx])
-            effective_date = _parse_date(row[idx + 1])
-            if cost is None or effective_date is None:
-                continue
-            history.append((effective_date, cost))
-
-        if not history:
-            # Legacy fallback for rows that only have the current O value.
-            current_cost = _parse_cost(row[CURRENT_COST_COL] if len(row) > CURRENT_COST_COL else "")
-            if current_cost is not None:
-                history.append((date_from, current_cost))
-
-        if not history:
+        # O is the sole cost source, shared by every day in the report.
+        cost = _parse_cost(row[CURRENT_COST_COL] if len(row) > CURRENT_COST_COL else "")
+        if cost is None:
             continue
-
-        history.sort(key=lambda item: item[0])
         for day in days:
-            cost = _cost_on_day(history, day)
-            if cost is None:
-                continue
             if nm_id > 0:
                 nm_values[(nm_id, day)].append(cost)
             if vendor:

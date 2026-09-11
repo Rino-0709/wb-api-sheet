@@ -214,8 +214,8 @@ class RnpStoreMetricsService:
                     if price and price > 0:
                         stock_capital_acc += quantity * price
                         stock_capital_has_price = True
-                    unit_cost = cost_by_nm_day.get((nm_id, day_date)) or current_cost_by_nm.get(nm_id)
-                    if unit_cost and unit_cost > 0:
+                    unit_cost = cost_by_nm_day.get((nm_id, day_date), current_cost_by_nm.get(nm_id))
+                    if unit_cost is not None:
                         stock_cost_capital_acc += quantity * unit_cost
                         stock_cost_capital_has_price = True
                 elif warehouse_name == TO_CUSTOMER_WAREHOUSE_NAME:
@@ -224,8 +224,8 @@ class RnpStoreMetricsService:
                     if price and price > 0:
                         transit_capital_acc += quantity * price
                         transit_capital_has_price = True
-                    unit_cost = cost_by_nm_day.get((nm_id, day_date)) or current_cost_by_nm.get(nm_id)
-                    if unit_cost and unit_cost > 0:
+                    unit_cost = cost_by_nm_day.get((nm_id, day_date), current_cost_by_nm.get(nm_id))
+                    if unit_cost is not None:
                         transit_cost_capital_acc += quantity * unit_cost
                         transit_cost_capital_has_price = True
                 elif warehouse_name == RETURN_WAREHOUSE_NAME:
@@ -234,8 +234,8 @@ class RnpStoreMetricsService:
                     if price and price > 0:
                         transit_capital_acc += quantity * price
                         transit_capital_has_price = True
-                    unit_cost = cost_by_nm_day.get((nm_id, day_date)) or current_cost_by_nm.get(nm_id)
-                    if unit_cost and unit_cost > 0:
+                    unit_cost = cost_by_nm_day.get((nm_id, day_date), current_cost_by_nm.get(nm_id))
+                    if unit_cost is not None:
                         transit_cost_capital_acc += quantity * unit_cost
                         transit_cost_capital_has_price = True
                 elif warehouse_name == FBS_WAREHOUSE_NAME:
@@ -246,8 +246,8 @@ class RnpStoreMetricsService:
                     if price and price > 0:
                         stock_capital_acc += quantity * price
                         stock_capital_has_price = True
-                    unit_cost = cost_by_nm_day.get((nm_id, day_date)) or current_cost_by_nm.get(nm_id)
-                    if unit_cost and unit_cost > 0:
+                    unit_cost = cost_by_nm_day.get((nm_id, day_date), current_cost_by_nm.get(nm_id))
+                    if unit_cost is not None:
                         stock_cost_capital_acc += quantity * unit_cost
                         stock_cost_capital_has_price = True
                 else:

@@ -12,7 +12,6 @@ from services.storage.ad_campaigns_db import AdCampaignsDbService
 from services.storage.feedbacks_db import FeedbacksDbService
 from services.storage.finance_db import FinanceDbService
 from services.storage.funnel_db import FunnelDbService
-from services.storage.nm_cost_history_db import NmCostHistoryService
 from services.storage.warehouses_db import WarehousesDbService
 
 
@@ -64,7 +63,7 @@ class RnpSkuDayMetrics:
     warehouse_sizes_count: int = 0
     capital_total: float | None = None
     capital_frozen: float | None = None
-    cost_on_day: float | None = None  # row 117 — себестоимость на этот день из nm_cost_history
+    cost_on_day: float | None = None  # row 117: current average cost from My products O
     marketing_share: float | None = None  # row 114 — % маркетинга от заказов руб
     logistics_to_customer_rub: float = 0.0  # row 121 — доставка к клиенту из finance.deliveryService
     logistics_return_rub: float = 0.0  # row 122 — доставка от клиента из finance.deliveryService
@@ -128,29 +127,10 @@ class RnpSkuMetricsService:
             date_to=date_to,
         )
 
-        # RNP SKU represents a whole vendor article across all sizes. Use the
-        # per-day historical average from "Мои товары" when available, so rows
-        # 117/124:126 respect cost changes over time.
-        unit_cost_by_day = unit_cost_by_day or {}
-        if unit_cost_by_day:
-            for offset in range((date_to - date_from).days + 1):
-                day = date_from + timedelta(days=offset)
-                cost = unit_cost_by_day.get(day)
-                if cost is not None:
-                    metrics[day.isoformat()].cost_on_day = float(cost)
-        else:
-            cost_by_day = await NmCostHistoryService().get_costs_for_period(
-                spreadsheet_id=spreadsheet_id,
-                nm_ids=[nm_id],
-                date_from=date_from,
-                date_to=date_to,
-            )
-            for offset in range((date_to - date_from).days + 1):
-                day = date_from + timedelta(days=offset)
-                day_key = day.isoformat()
-                cost = cost_by_day.get((nm_id, day))
-                if cost is not None:
-                    metrics[day_key].cost_on_day = float(cost)
+        # Current cost from O applies to the entire report, including past days.
+        for day, cost in (unit_cost_by_day or {}).items():
+            if day.isoformat() in metrics and cost is not None:
+                metrics[day.isoformat()].cost_on_day = float(cost)
 
         latest_price_no_spp: float | None = None
         latest_spp_pct: float | None = None

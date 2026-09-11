@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from datetime import date, datetime
 from typing import Any
 
 from loguru import logger
@@ -22,9 +21,7 @@ _RANGE_SKU = "'РНП по SKU'!B1:D2"
 _RANGE_CLUSTER = "'РНП по склейке'!A1:B2"
 _RANGE_PLANNING = "'Планирование'!AO2:AP2"
 _RANGE_PLAN_FACT = "'План/Факт'!B2:C2"
-_RANGE_MY_PRODUCTS_COST_INPUTS = "'Мои товары'!Q4:R1000"
-_RANGE_MY_PRODUCTS_COST_NM_IDS = "'Мои товары'!H4:H1000"
-_RANGE_MY_PRODUCTS_COST_HISTORY = "'Мои товары'!Q3:AZ1000"
+_RANGE_MY_PRODUCTS_COST_INPUTS = "'Мои товары'!O4:O"
 
 
 def start_selector_polling() -> None:
@@ -155,12 +152,13 @@ async def _poll_spreadsheet(spreadsheet_id: str) -> None:
         logger.info(f"Selector polling: cluster selector changed for {spreadsheet_id}")
         await refresh_rnp_cluster_sheet_for_spreadsheet(spreadsheet_id)
 
-    if (
-        state["my_products_cost_inputs"] != previous["my_products_cost_inputs"]
-        and _has_non_empty(state["my_products_cost_inputs"])
-    ):
+    if state["my_products_cost_inputs"] != previous["my_products_cost_inputs"]:
         logger.info(f"Selector polling: my products cost input changed for {spreadsheet_id}")
-        await _sync_my_products_cost_inputs(spreadsheet_id)
+        await refresh_rnp_store_sheet_for_spreadsheet(spreadsheet_id)
+        await refresh_rnp_sku_sheet_for_spreadsheet(spreadsheet_id, force_full=True)
+        await refresh_rnp_cluster_sheet_for_spreadsheet(spreadsheet_id, force_full=True)
+        await refresh_planning_sheet_for_spreadsheet(spreadsheet_id)
+        await refresh_plan_fact_sheet_for_spreadsheet(spreadsheet_id)
 
 
 def _normalize_state(value_ranges: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -182,7 +180,7 @@ def _normalize_state(value_ranges: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 def _normalize_2d(values: list[list[Any]]) -> tuple[tuple[str, ...], ...]:
     return tuple(
-        tuple(str(cell or "").strip() for cell in row)
+        tuple("" if cell is None else str(cell).strip() for cell in row)
         for row in values
     )
 
@@ -191,188 +189,6 @@ def _has_non_empty(value: Any) -> bool:
     if isinstance(value, tuple):
         return any(_has_non_empty(item) for item in value)
     return bool(str(value or "").strip())
-
-
-async def _sync_my_products_cost_inputs(spreadsheet_id: str) -> None:
-    from services.storage.nm_cost_history_db import NmCostHistoryService
-
-    service = get_sheets_service()
-    response = await asyncio.to_thread(
-        service.spreadsheets()
-        .values()
-        .batchGet(
-            spreadsheetId=spreadsheet_id,
-            ranges=[
-                _RANGE_MY_PRODUCTS_COST_NM_IDS,
-                _RANGE_MY_PRODUCTS_COST_HISTORY,
-            ],
-            valueRenderOption="FORMATTED_VALUE",
-        )
-        .execute
-    )
-    ordered_ranges = response.get("valueRanges", [])
-    nm_rows = ordered_ranges[0].get("values", []) if len(ordered_ranges) > 0 else []
-    history_rows = ordered_ranges[1].get("values", []) if len(ordered_ranges) > 1 else []
-    if not history_rows:
-        return
-
-    headers = history_rows[0] if history_rows else []
-    history_width = _detect_my_products_history_width(headers)
-    if history_width < 2:
-        return
-
-    end_col_letter = _col_letter(18 + history_width)
-    updates: list[dict[str, Any]] = []
-    replace_payloads: list[tuple[int, list[tuple[int, date, float]]]] = []
-
-    for row_index, row_values in enumerate(history_rows[1:], start=4):
-        input_cost = _cell(row_values, 0)
-        input_date = _cell(row_values, 1)
-        if not input_cost and not input_date:
-            continue
-        if not input_cost or not input_date:
-            continue
-
-        nm_id = _parse_positive_int(_cell(_cell(nm_rows, row_index - 4, []), 0))
-        if nm_id <= 0:
-            continue
-
-        merged_history, db_entries = _merge_my_products_history(
-            input_cost=input_cost,
-            input_date=input_date,
-            existing_values=row_values[2:2 + history_width],
-            history_width=history_width,
-            nm_id=nm_id,
-        )
-        if not merged_history or not db_entries:
-            continue
-
-        updates.append({
-            "range": f"'Мои товары'!Q{row_index}:{end_col_letter}{row_index}",
-            "values": [["", ""] + merged_history],
-        })
-        replace_payloads.append((nm_id, db_entries))
-
-    if not updates:
-        return
-
-    await asyncio.to_thread(
-        service.spreadsheets()
-        .values()
-        .batchUpdate(
-            spreadsheetId=spreadsheet_id,
-            body={"valueInputOption": "USER_ENTERED", "data": updates},
-        )
-        .execute
-    )
-
-    cost_history_service = NmCostHistoryService()
-    for nm_id, entries in replace_payloads:
-        await cost_history_service.replace_for_nm(
-            spreadsheet_id=spreadsheet_id,
-            nm_id=nm_id,
-            entries=entries,
-        )
-
-
-def _detect_my_products_history_width(headers: list[Any]) -> int:
-    width = 0
-    for offset in range(2, len(headers), 2):
-        if offset + 1 >= len(headers):
-            break
-        cost_header = str(headers[offset] or "").strip()
-        date_header = str(headers[offset + 1] or "").strip()
-        if cost_header != "Себестоимость" or date_header != "Дата":
-            break
-        width += 2
-    return width
-
-
-def _merge_my_products_history(
-    *,
-    input_cost: Any,
-    input_date: Any,
-    existing_values: list[Any],
-    history_width: int,
-    nm_id: int,
-) -> tuple[list[Any], list[tuple[int, date, float]]]:
-    new_cost = _parse_sheet_number(input_cost)
-    new_date = _parse_sheet_date(input_date)
-    if new_cost is None or new_date is None:
-        return [], []
-
-    by_date: dict[date, float] = {}
-    for offset in range(0, min(len(existing_values), history_width), 2):
-        cost_value = _cell(existing_values, offset)
-        date_value = _cell(existing_values, offset + 1)
-        if not cost_value and not date_value:
-            continue
-        parsed_cost = _parse_sheet_number(cost_value)
-        parsed_date = _parse_sheet_date(date_value)
-        if parsed_cost is None or parsed_date is None:
-            continue
-        by_date[parsed_date] = parsed_cost
-
-    by_date[new_date] = new_cost
-    ordered = sorted(by_date.items(), key=lambda item: item[0], reverse=True)
-    max_pairs = history_width // 2
-    flattened: list[Any] = []
-    db_entries: list[tuple[int, date, float]] = []
-    for effective_date, cost in ordered[:max_pairs]:
-        flattened.extend([cost, effective_date.strftime("%d.%m.%Y")])
-        db_entries.append((nm_id, effective_date, cost))
-    while len(flattened) < history_width:
-        flattened.append("")
-    db_entries.sort(key=lambda item: item[1])
-    return flattened, db_entries
-
-
-def _parse_sheet_number(value: Any) -> float | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        return float(text.replace("\xa0", "").replace(" ", "").replace(",", "."))
-    except ValueError:
-        return None
-
-
-def _parse_sheet_date(value: Any) -> date | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def _parse_positive_int(value: Any) -> int:
-    text = str(value or "").strip().replace(" ", "")
-    if not text:
-        return 0
-    try:
-        parsed = int(float(text))
-    except ValueError:
-        return 0
-    return parsed if parsed > 0 else 0
-
-
-def _cell(values: Any, index: int, default: Any = "") -> Any:
-    if not isinstance(values, list) or index >= len(values):
-        return default
-    return values[index]
-
-
-def _col_letter(col: int) -> str:
-    result = ""
-    current = int(col)
-    while current > 0:
-        current, remainder = divmod(current - 1, 26)
-        result = chr(65 + remainder) + result
-    return result
 
 
 async def _set_rnp_sku_loading_status(spreadsheet_id: str) -> None:

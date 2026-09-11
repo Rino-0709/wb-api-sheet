@@ -1398,23 +1398,10 @@ class FbsStockDaily(Base):
 
 
 class NmCostHistory(Base):
-    """
-    Historical cost-of-goods (себестоимость) per nm_id per spreadsheet.
+    """Legacy cost history retained for migration compatibility only.
 
-    A row represents the fact: "starting from `effective_date`, the cost of
-    `nm_id` is `cost`". The most-recent record (max effective_date ≤ X) gives
-    the cost on date X.
-
-    Source of truth: 'Мои товары'!Q:AU on the user's spreadsheet (cost/date
-    pairs Q/R, S/T, ..., AT/AU). This table is the canonical persisted copy
-    used by all metrics that need cost-at-a-given-date.
-
-    Updates flow:
-      • Apps Script onEdit on 'Мои товары' Q:R → POST /save-cost-history
-        upserts a single (nm_id, effective_date, cost) record immediately.
-      • Periodic full sync from 'Мои товары' (in `_create_articles_sheet`)
-        replaces all records for the spreadsheet to stay in sync with the
-        sheet after manual edits in the history columns.
+    The shortened workbook no longer reads or writes this table.
+    Current costs come exclusively from 'Мои товары' column O.
     """
 
     __tablename__ = "nm_cost_history"

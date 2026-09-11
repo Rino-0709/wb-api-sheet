@@ -2306,7 +2306,7 @@ class MasterSheetBuilder:
             products_resp = (
                 self._svc.spreadsheets().values().get(
                     spreadsheetId=sid,
-                    range="'Мои товары'!A4:AZ",
+                    range="'Мои товары'!A4:P",
                     valueRenderOption="FORMATTED_VALUE",
                 ).execute()
             )

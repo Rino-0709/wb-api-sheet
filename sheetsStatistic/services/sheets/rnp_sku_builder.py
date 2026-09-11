@@ -242,29 +242,6 @@ def _is_builder_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _parse_cost_number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        parsed = float(value)
-        return parsed if parsed > 0 else None
-    text = str(value or "").replace("\xa0", "").replace(" ", "").replace(",", ".").strip()
-    if not text:
-        return None
-    try:
-        parsed = float(text)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
-
-
-def _is_active_my_products_row(value: Any) -> bool:
-    normalized = str(value or "").strip().lower()
-    if not normalized:
-        return True
-    return normalized not in {"false", "0", "нет", "no"}
-
-
 def _build_summary_values_from_builder_daily_matrix(
     *,
     columns: list["HeaderColumn"],
@@ -429,7 +406,7 @@ class RnpSkuBuilder:
         date_from: date,
         date_to: date,
     ) -> dict[date, float]:
-        """Historical average cost from 'Мои товары' across active size rows."""
+        """Current average cost from O across all sizes, reused for every day."""
         vendor = str(vendor_code or "").strip()
         if not vendor and nm_id <= 0:
             return {}
@@ -437,7 +414,7 @@ class RnpSkuBuilder:
             resp = await self._run_sync(
                 lambda: self.svc.spreadsheets().values().get(
                     spreadsheetId=sid,
-                    range="'Мои товары'!A4:AZ",
+                    range="'Мои товары'!A4:P",
                     valueRenderOption="FORMATTED_VALUE",
                 ).execute()
             )
@@ -450,7 +427,7 @@ class RnpSkuBuilder:
         for offset in range((date_to - date_from).days + 1):
             day = date_from + timedelta(days=offset)
             cost = lookup.for_member(nm_id, vendor, day)
-            if cost is not None and cost > 0:
+            if cost is not None:
                 result[day] = cost
         return result
 
@@ -2040,8 +2017,7 @@ class RnpSkuBuilder:
         # row 115 — план затрат на маркетинг (руб) = % × заказы руб
         put_formula(115, f"=IFERROR({col_letter}9*{col_letter}114;\"\")")
         put_formula(116, f"=IFERROR({col_letter}115-{col_letter}112;\"\")")
-        # row 117 (себестоимость) — берётся из nm_cost_history по дате.
-        # Lookup: max(effective_date) where effective_date <= текущий день.
+        # Row 117 uses the current cost from My products O for every day.
         if m.cost_on_day is not None:
             put(117, m.cost_on_day)
         # rows 118-120 — комиссия и эквайринг из отчёта реализаций:
