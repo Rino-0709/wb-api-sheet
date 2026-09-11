@@ -73,6 +73,10 @@ Implementation contract
   Nonempty Basic snapshots are marked possibly_incomplete, not fully verified.
 - Completed stream journals are removed. They are data, never rate-limit state.
 - Pending stream period, cursor and journal survive nightly requeueing.
+- Funnel initial load covers 30 completed days; nightly refresh covers 14,
+  newest first, two days per request. Seven requests need six 30-minute pauses
+  (three hours minimum), excluding pagination, HTTP time and scheduler ticks.
+  A completed initial range is not immediately fetched again for the same end date.
 - Initial loading owns its fixed period until completion; nightly collection
   and rebuild do not interrupt it. A newer period is queued after completion.
 - Sellers are dispatched independently; stream processors run concurrently.

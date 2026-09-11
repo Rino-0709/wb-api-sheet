@@ -432,16 +432,20 @@ async def prepare_client_background_streams(
 ) -> None:
     """Queue nightly background WB streams for the requested DB period."""
     for spec in _stream_specs():
+        stream_from = date_to - timedelta(days=13) if spec.key == STREAM_FUNNEL else date_from
         progress = await _get_progress(client_id, spec.key)
         checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
         same_target = (
-            checkpoint.get("target_date_from") == date_from.isoformat()
+            (checkpoint.get("target_date_from") == stream_from.isoformat()
+             or (spec.key == STREAM_FUNNEL
+                 and bool(checkpoint.get("target_date_from"))
+                 and checkpoint["target_date_from"] <= stream_from.isoformat()))
             and checkpoint.get("target_date_to") == date_to.isoformat()
         )
         if same_target:
             continue
         if progress and not _progress_done(progress):
-            checkpoint["pending_target_date_from"] = date_from.isoformat()
+            checkpoint["pending_target_date_from"] = stream_from.isoformat()
             checkpoint["pending_target_date_to"] = date_to.isoformat()
             await _set_progress(client_id=client_id, stream_key=spec.key,
                 cursor_date=progress.cursor_date, cursor_int=progress.cursor_int,
@@ -455,7 +459,7 @@ async def prepare_client_background_streams(
         next_checkpoint["pending_target_date_from"] = None
         next_checkpoint["pending_target_date_to"] = None
         next_checkpoint["next_allowed_at"] = float(checkpoint.get("next_allowed_at") or 0)
-        next_checkpoint["target_date_from"] = date_from.isoformat()
+        next_checkpoint["target_date_from"] = stream_from.isoformat()
         next_checkpoint["target_date_to"] = date_to.isoformat()
         if spec.key == STREAM_ORDERS_RAW:
             next_checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
@@ -464,7 +468,7 @@ async def prepare_client_background_streams(
         await _set_progress(
             client_id=client_id,
             stream_key=spec.key,
-            cursor_date=_initial_cursor_for_stream(spec.key, date_from, date_to),
+            cursor_date=_initial_cursor_for_stream(spec.key, stream_from, date_to),
             cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
             checkpoint_json=next_checkpoint,
         )
