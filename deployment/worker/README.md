@@ -1,5 +1,73 @@
 # Worker service account
 
+## Current installation (2026-09-11)
+
+- Confirmed server: `77.91.115.226`, Ubuntu 24.04, PostgreSQL 16.
+- Application: `/opt/wbstatistic/sheetsStatistic`; systemd: `wb-sheets-worker`.
+- Database: `wbstatistic`; app role: `wbstatistic_app` (not a superuser).
+- API listens on `127.0.0.1:8000`; PostgreSQL on `127.0.0.1:5432`.
+- Firewall allows SSH only. Password SSH is disabled; fail2ban is enabled.
+- SSH key: `~/.ssh/wb_rnp_prod_2026`; no key material belongs in Git.
+- Runtime configuration was generated from `.env.example`, not a legacy `.env`.
+- Root-only recovery secrets: `/root/wbstatistic-bootstrap-secrets.txt`.
+- Google OAuth access was verified for template
+  `1WfX6tytRmS6IT3vsJufHv04wX4Yhm3GTLpfFTgEzpuU` and folder
+  `1S1J0UIPD7KUPfmrGHqShLO5QO7ItuHOJ`. No test client tables were created.
+- Scheduler is running with no clients. Bots are not installed here.
+- Public HTTPS, bot credentials/networking, off-server backups, and an actual
+  end-to-end client provisioning test remain to be configured/performed.
+
+Check health without exposing credentials over public HTTP:
+
+```bash
+ssh -i ~/.ssh/wb_rnp_prod_2026 root@77.91.115.226 \
+  'curl --fail http://127.0.0.1:8000/health'
+```
+
+For local API access, keep this SSH tunnel open (local port 18000):
+
+```bash
+ssh -N -i ~/.ssh/wb_rnp_prod_2026 -L 127.0.0.1:18000:127.0.0.1:8000 root@77.91.115.226
+```
+
+## Fresh server helpers
+
+After installing PostgreSQL, Python venv support, and extracting tracked files
+to `/opt/wbstatistic`, `bootstrap-fresh.py` creates random runtime secrets,
+the unprivileged role/user, writable directories, and rotates the root password.
+Verify key-based SSH independently BEFORE running it. It refuses existing
+configuration/databases and is NOT a migration or a repair command.
+
+Create the venv and install `sheetsStatistic/requirements.txt`. From the
+`sheetsStatistic` directory run `../deployment/worker/initialize-empty-schema.py`
+with this venv as `wbstatistic`, before starting the service. This creates the
+current model schema only in an EMPTY database and stamps Alembic HEAD as the
+fresh-install baseline. It does not claim historical migrations were executed;
+legacy migration scripts are not a complete empty-database bootstrap.
+For existing databases, inspect the revision and run reviewed migrations instead.
+
+Upload OAuth files separately, never via a tracked release archive.
+`google_token.json` must be owned by `wbstatistic:wbstatistic`, mode 0640;
+the OAuth client file and `.env` by `root:wbstatistic`, mode 0640.
+Run `configure-google.py TEMPLATE_ID FOLDER_ID` from the app directory with the
+venv as the deployment administrator. It validates resource types, trash status
+and permissions before writing IDs to `.env`. Reapply `.env` ownership/mode
+afterwards because dotenv may replace the file. Restart the worker after changes.
+
+Install `worker-postgresql.conf` into the PostgreSQL cluster's `conf.d` and
+restart PostgreSQL. Install `00-wb-key-only.conf` into `/etc/ssh/sshd_config.d`,
+validate with `sshd -t`, reload SSH, and verify a second key login.
+Install `worker-logrotate.conf` into `/etc/logrotate.d/wbstatistic-worker`;
+the two append-output log files must be owned by `wbstatistic:wbstatistic`.
+
+Install and enable the service below, plus the units in `deployment/database-backup`.
+Host timezone is Europe/Moscow. The backup timer tries from 06:00 to 10:00 MSK,
+skipping after that day's successful backup. The current backup is local only;
+loss of the server would lose both DB and backup. A manual backup was restored
+successfully into a separate temporary database during provisioning.
+
+## Role maintenance
+
 Production runs the worker as the unprivileged Linux user `wbstatistic` and
 connects to PostgreSQL as the non-superuser role `wbstatistic_app`.
 

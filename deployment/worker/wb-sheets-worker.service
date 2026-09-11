@@ -22,7 +22,7 @@ ProtectSystem=strict
 ReadWritePaths=/opt/wbstatistic/sheetsStatistic/.cache
 ReadWritePaths=/opt/wbstatistic/sheetsStatistic/logs
 ReadWritePaths=/opt/wbstatistic/sheetsStatistic/tmp
-ReadWritePaths=/opt/wbstatistic/sheetsStatistic/google_token.json
+ReadWritePaths=-/opt/wbstatistic/sheetsStatistic/google_token.json
 ReadWritePaths=/var/log/wbstatistic
 
 StandardOutput=append:/var/log/wbstatistic/sheets-worker.log

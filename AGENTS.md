@@ -15,8 +15,13 @@
 
 ## Infrastructure status
 
-- There is currently no active production server for this project.
-- IP addresses and credentials found in historical files are obsolete and must
+- The user-confirmed DB/worker server is `77.91.115.226` (Ubuntu 24.04,
+  OS hostname `31562.example.ru`), provisioned on 2026-09-11.
+- Only PostgreSQL and the shortened worker run there. The bot server is pending.
+- Use the dedicated SSH key at `~/.ssh/wb_rnp_prod_2026`. Password SSH is disabled.
+- PostgreSQL and worker API listen on loopback only. Use SSH tunnels until
+  protected inter-server networking and public HTTPS are configured.
+- Other IP addresses and credentials found in historical files are obsolete and must
   not be used for SSH, deployment, database access, or service configuration.
 - Before any remote action, obtain the new target from the user and verify its
   identity with a read-only check.
