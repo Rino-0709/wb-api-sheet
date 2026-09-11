@@ -39,12 +39,11 @@ TITLE = "Планирование"
 
 REQUEST_CHUNK = 700
 MAX_ROWS = 1002
-MAX_COLS = 57
+MAX_COLS = 53
 DATA_START_ROW = 7
 DAILY_START_COL = 10  # J
 DAILY_END_COL = 40  # AN
 PLANNING_DAYS = DAILY_END_COL - DAILY_START_COL + 1
-EXPENSE_START_ROW = 7
 BUYOUT_MATURITY_DAYS = 21
 BUYOUT_LOOKBACK_DAYS = 90
 
@@ -61,8 +60,6 @@ SALES_REVENUE_COL = 50  # AX
 PROFIT_COL = 51  # AY
 MARGIN_COL = 52  # AZ
 ROI_COL = 53  # BA
-EXPENSE_LABEL_COL = 55  # BC
-EXPENSE_VALUE_COL = 57  # BE
 PLANNING_NOTES = {
     "C5": "снизу в таблице можно добалвять новые еще не созданные артикулы",
     "I5": "можно изменить и на месяц и раскрыть изменить каждый день, если изменили каждый день то на месяц пересчитается",
@@ -75,7 +72,6 @@ PLANNING_NOTES = {
 PLANNING_SETTINGS_ENTITY = "planning"
 PLANNING_SETTINGS_KEY = "__settings__"
 PLANNING_VARIANT_ENTITY = "planning_variant"
-PLANNING_EXPENSE_ENTITY = "planning_expense"
 PLANNING_SNAPSHOT_SETTINGS_ENTITY = "planning_snapshot"
 PLANNING_SNAPSHOT_SETTINGS_KEY = "__settings__"
 PLANNING_SNAPSHOT_VARIANT_ENTITY = "planning_snapshot_variant"
@@ -86,7 +82,6 @@ FIELD_COST = "cost"
 FIELD_BUYOUT_PCT = "buyout_pct"
 FIELD_INTERNAL_ADS = "internal_ads"
 FIELD_EXTERNAL_ADS = "external_ads"
-FIELD_OPERATION_EXPENSE = "operation_expense"
 DEFAULT_PLANNED_BUYOUT_PCT = 0.9
 DEFAULT_PLANNING_INTERNAL_ADS = 0.0
 DEFAULT_PLANNING_EXTERNAL_ADS = 0.0
@@ -107,17 +102,6 @@ RU_MONTHS = [
     "Декабрь",
 ]
 RU_WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
-OPERATION_EXPENSES: list[tuple[str, list[str]]] = [
-    ("Затраты на персонал (ФОТ)", ["*ЗП*"]),
-    ("Затраты на самовыкупы", ["*самовыкуп*"]),
-    ("Административные расходы", ["*адм*", "*Аренда*", "*Коммунальные*", "*Комиссии*", "*Расчетно*", "*Бухгалтер*", "*Связь*", "*оргтехник*", "*Поиск персонала*", "*Командировк*", "*Обучение*", "*Офисные*", "*Корпоративн*", "*Ремонт*", "*Услуги IT*", "*Товарные знаки*", "*Документы качества*"]),
-    ("Коммерческие расходы", ["*маркетинг*", "*Реклама*", "*контент*", "*хостинг*", "*Пополнение рекламных*"]),
-    ("прочие операционные расходы", ["*Прочие расходы себест*", "*Прочие производственн*", "*Прочие расходы на адм*", "*Прочие на маркетинг*", "*Прочие налоги*"]),
-    ("Расходы на обсуживание долга", ["*кредит*", "*процент*"]),
-    ("Амортизация и лизинг", ["*Лизинг*", "*ОС*"]),
-    ("Прочие доходы", ["(+)*"]),
-    ("Прочие расходы", ["*Налог на прибыль*", "*Налоги с ФОТ*"]),
-]
 
 
 @dataclass
@@ -308,12 +292,6 @@ def _aggregate_planning_variants(
     }]
 
 
-def _planning_expense_value(label: str, manual_expenses: dict[str, Any]) -> Any:
-    if label in manual_expenses:
-        return manual_expenses[label]
-    return ""
-
-
 def _extract_nm_id_from_image_formula(value: Any) -> int:
     text = str(value or "").strip()
     if not text:
@@ -334,12 +312,16 @@ def _fixed_budget_template(template: dict[str, Any]) -> dict[str, Any]:
     def bounds(start: int, end: int):
         if start == end == removed_col:
             return None
-        return start - (start > removed_col), end - (end >= removed_col)
+        start, end = start - (start > removed_col), end - (end >= removed_col)
+        if start >= MAX_COLS:
+            return None
+        return start, min(end, MAX_COLS - 1)
 
     for row in template.get("values", []):
         if len(row) >= removed_col:
             del row[removed_col - 1]
-    template["max_col"] = int(template.get("max_col", 57)) - 1
+        del row[MAX_COLS - 1:]
+    template["max_col"] = MAX_COLS - 1
     for key, start_key, end_key in (
         ("col_width_runs", "start", "end"),
         ("style_runs", "start_col", "end_col"),
@@ -731,10 +713,7 @@ def _dimension_requests(sheet_id: int, template: dict[str, Any], *, row_count: i
     )
     for start_col, end_col, pixel_size in (
         (AVG_CHECK_COL, ROI_COL, 86),
-        (47, 47, 28),
-        (55, 55, 28),
-        (EXPENSE_LABEL_COL, EXPENSE_LABEL_COL + 1, 92),
-        (EXPENSE_VALUE_COL, EXPENSE_VALUE_COL, 116),
+        (46, 46, 28),
     ):
         requests.append(
             {
@@ -750,7 +729,7 @@ def _dimension_requests(sheet_id: int, template: dict[str, Any], *, row_count: i
                 }
             }
         )
-    # Override specific columns: H (+15%), AV (+15%)
+    # Override specific columns: H (+15%), AU (+15%)
     for col, base_px in [(8, 86), (PLAN_COST_COL, 86)]:
         requests.append(
             {
@@ -1002,7 +981,6 @@ def _number_format_requests(sheet_id: int, *, row_count: int) -> list[dict[str, 
         (PLAN_COST_COL, PLAN_COST_COL),
         (ORDER_REVENUE_COL, ORDER_REVENUE_COL),
         (SALES_REVENUE_COL, PROFIT_COL),
-        (EXPENSE_VALUE_COL, EXPENSE_VALUE_COL),
     ]
     percent_cols = [
         (BUYOUT_PCT_COL, BUYOUT_PCT_COL),
@@ -1318,7 +1296,7 @@ async def _fetch_planning_manual_rows(
                 ManualInputValue.spreadsheet_id == spreadsheet_id,
                 ManualInputValue.report_date == month_start,
                 ManualInputValue.entity_type.in_(
-                    [PLANNING_SETTINGS_ENTITY, PLANNING_VARIANT_ENTITY, PLANNING_EXPENSE_ENTITY]
+                    [PLANNING_SETTINGS_ENTITY, PLANNING_VARIANT_ENTITY]
                 ),
             )
         )
@@ -1340,8 +1318,6 @@ def _split_planning_manual_rows(
             settings_values[row.field_key] = value
         elif row.entity_type == PLANNING_VARIANT_ENTITY:
             variant_values[row.entity_key][row.field_key] = value
-        elif row.entity_type == PLANNING_EXPENSE_ENTITY:
-            expense_values[row.entity_key] = value
     return settings_values, dict(variant_values), expense_values
 
 
@@ -1355,7 +1331,7 @@ async def _find_previous_planning_month(
                 ManualInputValue.spreadsheet_id == spreadsheet_id,
                 ManualInputValue.report_date < month_start,
                 ManualInputValue.entity_type.in_(
-                    [PLANNING_SETTINGS_ENTITY, PLANNING_VARIANT_ENTITY, PLANNING_EXPENSE_ENTITY]
+                    [PLANNING_SETTINGS_ENTITY, PLANNING_VARIANT_ENTITY]
                 ),
             )
         )
@@ -1664,9 +1640,6 @@ def _build_values(
         values[row - 1][MARGIN_COL - 1] = f'=ЕСЛИОШИБКА($AY{row}/$AX{row};0)'
         values[row - 1][ROI_COL - 1] = f'=ЕСЛИОШИБКА($AY{row}/$AU{row};0)'
 
-    for offset, (label, _patterns) in enumerate(OPERATION_EXPENSES, start=EXPENSE_START_ROW):
-        values[offset - 1][EXPENSE_LABEL_COL - 1] = label
-        values[offset - 1][EXPENSE_VALUE_COL - 1] = _planning_expense_value(label, manual_expenses)
     return values
 
 
@@ -1725,8 +1698,6 @@ async def _write_data_only(
     aq_data = []       # AQ (col 43): buyout_pct
     ads_data = []    # AR:AS (cols 44-45): manual fixed + external ads
     derived_data = []    # AU:BA (cols 47-53): derived formulas
-    expense_labels = []       # BC (col 55): static expense labels (BD is merged with BC)
-    expense_values = []       # BE (col 57): manual/month expense values
 
     for idx, item in enumerate(rows[:data_row_count]):
         row_num = DATA_START_ROW + idx
@@ -1785,9 +1756,6 @@ async def _write_data_only(
             f'=ЕСЛИОШИБКА($AY{row_num}/$AU{row_num};0)',
         ])
 
-    for label, _patterns in OPERATION_EXPENSES:
-        expense_labels.append([label])
-        expense_values.append([_planning_expense_value(label, manual_expenses)])
 
     batch_data = list(control_data)
     if structural_refresh:
@@ -1802,14 +1770,6 @@ async def _write_data_only(
     batch_data.append({"range": f"'{TITLE}'!AQ{DATA_START_ROW}:AQ{last_row}", "values": aq_data})
     batch_data.append({"range": f"'{TITLE}'!AR{DATA_START_ROW}:AS{last_row}", "values": ads_data})
     batch_data.append({"range": f"'{TITLE}'!AU{DATA_START_ROW}:BA{last_row}", "values": derived_data})
-    batch_data.append({
-        "range": f"'{TITLE}'!BC{EXPENSE_START_ROW}:BC{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
-        "values": expense_labels,
-    })
-    batch_data.append({
-        "range": f"'{TITLE}'!BE{EXPENSE_START_ROW}:BE{EXPENSE_START_ROW + len(OPERATION_EXPENSES) - 1}",
-        "values": expense_values,
-    })
     if structural_refresh and last_row < row_count:
         tail_width = ROI_COL - 2 + 1  # B:BA
         batch_data.append({

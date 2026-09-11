@@ -22,17 +22,14 @@ sys.modules["build_planning_sheet"] = mod
 spec.loader.exec_module(mod)  # type: ignore[union-attr]
 
 
-def test_planning_expense_value_prefers_manual_value() -> None:
-    value = mod._planning_expense_value(
-        "Затраты на персонал (ФОТ)",
-        {"Затраты на персонал (ФОТ)": 12345},
-    )
-    assert value == 12345
+def test_legacy_expenses_are_ignored() -> None:
+    from types import SimpleNamespace
+    row = SimpleNamespace(entity_type="planning_expense", entity_key="old expense",
+                          field_key="operation_expense", value_json="12345")
+    settings, variants, expenses = mod._split_planning_manual_rows([row])
+    assert (settings, variants, expenses) == ({}, {}, {})
 
 
-def test_planning_expense_value_returns_blank_without_manual_value() -> None:
-    value = mod._planning_expense_value(
-        "Затраты на персонал (ФОТ)",
-        {},
-    )
-    assert value == ""
+def test_planning_ends_at_ba() -> None:
+    assert mod.MAX_COLS == mod.ROI_COL == 53
+    assert mod._col_letter(mod.MAX_COLS) == "BA"

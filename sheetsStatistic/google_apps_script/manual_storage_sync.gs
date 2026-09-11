@@ -62,10 +62,7 @@ const PLANNING_COST_COL = 42; // AP
 const PLANNING_BUYOUT_PCT_COL = 43; // AQ
 const PLANNING_INTERNAL_ADS_COL = 44; // AR
 const PLANNING_EXTERNAL_ADS_COL = 45; // AS
-const PLANNING_EXPENSE_LABEL_COL = 55; // BC
-const PLANNING_EXPENSE_VALUE_COL = 57; // BE
 const PLANNING_VARIANT_ENTITY = 'planning_variant';
-const PLANNING_EXPENSE_ENTITY = 'planning_expense';
 
 const MANUAL_SKU_FIELDS = [
   'Остаток на своем складе/ФФ',
@@ -188,7 +185,6 @@ function onEditInstallable(e) {
       refreshClusterSheetFromApi_();
       return;
     }
-    if (syncPlanningExpenseEdit_(e)) return;
     syncPlanningSelectorEdit_(e);
     return;
   }
@@ -688,31 +684,6 @@ function planningCostFormula_(row) {
   return '=IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=$C' + row + ';\'Мои товары\'!$O$4:$O<>""));"")';
 }
 
-function syncPlanningExpenseEdit_(e) {
-  const range = e.range;
-  const firstRow = range.getRow();
-  const lastRow = range.getLastRow();
-  const firstCol = range.getColumn();
-  const lastCol = range.getLastColumn();
-  if (firstCol > PLANNING_EXPENSE_VALUE_COL || lastCol < PLANNING_EXPENSE_VALUE_COL) return false;
-
-  const sheet = range.getSheet();
-  let handled = false;
-  for (let row = Math.max(firstRow, PLANNING_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-    const label = String(sheet.getRange(row, PLANNING_EXPENSE_LABEL_COL).getDisplayValue()).trim();
-    if (!label) continue;
-    saveManualValueToApi_(
-      PLANNING_EXPENSE_ENTITY,
-      label,
-      'operation_expense',
-      getPlanningSelectedMonthStart_(sheet),
-      sheet.getRange(row, PLANNING_EXPENSE_VALUE_COL).getValue()
-    );
-    handled = true;
-  }
-  return handled;
-}
-
 function savePlanningDayFields_(sheet, row, startDay, endDay) {
   for (let day = startDay; day <= endDay; day += 1) {
     const col = PLANNING_DAY_START_COL + day - 1;
@@ -751,7 +722,6 @@ function getPlanningVariantKey_(sheet, row) {
  *   - 'month_plan_qty' (column I) to API
  *   - 'day_01' .. 'day_31' (columns J..AN) to API
  *   - 'avg_check', 'buyout_pct', 'internal_ads', 'external_ads'
- *   - expense values from BE for the selected month
  *
  * Use case: after the workbook was opened for the first time,
  * triggers may not have caught individual edits, so the DB is missing
@@ -843,20 +813,6 @@ function syncPlanningSheetToDb() {
     pushedRows += 1;
   }
 
-  for (let offset = 0; offset < 9; offset += 1) {
-    const row = PLANNING_FIRST_DATA_ROW + offset;
-    const label = String(sheet.getRange(row, PLANNING_EXPENSE_LABEL_COL).getDisplayValue()).trim();
-    if (!label) continue;
-
-    saveManualValueToApi_(
-      PLANNING_EXPENSE_ENTITY,
-      label,
-      'operation_expense',
-      monthStart,
-      sheet.getRange(row, PLANNING_EXPENSE_VALUE_COL).getValue()
-    );
-    pushedFields += 1;
-  }
 
   SpreadsheetApp.getUi().alert(
     'Готово: синхронизировано ' + pushedRows + ' строк (' + pushedFields +

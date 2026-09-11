@@ -26,8 +26,8 @@ def test_creation_layout_and_formulas_use_fixed_budget():
     values = planning._build_values(template, [product()], date(2026, 1, 1), 31,
                                     row_count=16, manual_settings={"drr_mode": "percent"},
                                     manual_by_variant=manual(),
-                                    manual_expenses={planning.OPERATION_EXPENSES[0][0]: 0})
-    assert len(values[0]) == 57
+                                    manual_expenses={"legacy expense": 1000})
+    assert len(values[0]) == 53
     assert values[3][43] == ""
     assert values[6][43:45] == [3100, 620]
     assert values[6][46:53] == [
@@ -39,8 +39,6 @@ def test_creation_layout_and_formulas_use_fixed_budget():
         '=ЕСЛИОШИБКА($AY7/$AX7;0)',
         '=ЕСЛИОШИБКА($AY7/$AU7;0)',
     ]
-    assert values[6][54] == planning.OPERATION_EXPENSES[0][0]
-    assert values[6][56] == 0
     assert values[4][39] == 31
     assert values[1][40:42] == [2026, "Январь"]
     assert "внутрен" in values[4][43].lower()
@@ -49,8 +47,12 @@ def test_creation_layout_and_formulas_use_fixed_budget():
     assert "BOOLEAN" not in str(requests)
     merges = [planning._shift_template_merged_range(r) for r in template["merged_ranges"]]
     assert "AR5:AR6" in merges
-    assert "BC7:BD7" in merges
-    assert "BC5:BE5" in merges
+    for merged in merges:
+        assert planning._parse_a1(merged.split(":")[1])[1] <= 53
+    for request in planning._dimension_requests(1, template, row_count=16):
+        dimension = request.get("updateDimensionProperties", {}).get("range", {})
+        if dimension.get("dimension") == "COLUMNS":
+            assert dimension["startIndex"] < dimension["endIndex"] <= 53
     for request in planning._number_format_requests(1, row_count=16):
         cell = request["repeatCell"]
         if cell["cell"]["userEnteredFormat"]["numberFormat"]["type"] == "PERCENT":
@@ -69,11 +71,10 @@ async def test_refresh_uses_shifted_ranges(monkeypatch, structural):
     by_range = {item["range"].split("!")[1]: item["values"] for item in payload}
     assert by_range["AR7:AS7"] == [[3100, 620]]
     assert "AU7:BA7" in by_range
-    assert "BC7:BC15" in by_range
-    assert "BE7:BE15" in by_range
     if structural:
         assert len(by_range["B8:BA16"][0]) == 52
-    assert not any("BF" in key or "BB" in key for key in by_range)
+    for key in by_range:
+        assert planning._parse_a1(key.split(":")[-1])[1] <= 53
 
 
 def test_legacy_percent_does_not_enter_snapshot():
@@ -112,9 +113,10 @@ async def test_sku_uses_fixed_budget_even_with_legacy_percent(monkeypatch, budge
 
 def test_apps_script_columns_match_backend():
     script = (Path(__file__).parents[1] / "google_apps_script/manual_storage_sync.gs").read_text(encoding="utf-8")
-    for name, col in [("INTERNAL_ADS", 44), ("EXTERNAL_ADS", 45),
-                      ("EXPENSE_LABEL", 55), ("EXPENSE_VALUE", 57)]:
+    for name, col in [("INTERNAL_ADS", 44), ("EXTERNAL_ADS", 45)]:
         assert f"const PLANNING_{name}_COL = {col};" in script
     assert "syncPlanningDrrModeEdit_" not in script
     assert "PLANNING_DRR_PCT_COL" not in script
     assert "restorePlanningInternalAdsFormulas_" not in script
+    assert "PLANNING_EXPENSE" not in script
+    assert "syncPlanningExpenseEdit_" not in script
