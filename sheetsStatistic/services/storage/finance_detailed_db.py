@@ -128,8 +128,10 @@ class FinanceDetailedDbService:
                 if not batch:
                     continue
                 stmt = insert(FinanceDetailedDaily).values(batch)
-                stmt = stmt.on_conflict_do_nothing(
-                    constraint="uq_finance_detailed_daily_sheet_rrd"
+                stmt = stmt.on_conflict_do_update(
+                    constraint="uq_finance_detailed_daily_sheet_rrd",
+                    set_={key: getattr(stmt.excluded, key) for key in batch[0]
+                          if key not in {"spreadsheet_id", "rrd_id"}},
                 )
                 await session.execute(stmt)
         return len(payloads)

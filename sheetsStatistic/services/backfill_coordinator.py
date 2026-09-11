@@ -115,7 +115,7 @@ def _seconds_until_next_nightly(update_offset_minutes: int) -> float:
 
 def _latest_completed_week_range(date_from: date, date_to: date) -> tuple[date, date]:
     week_end = date_to
-    week_start = max(date_from, week_end - timedelta(days=6))
+    week_start = week_end - timedelta(days=6)
     return week_start, week_end
 
 
@@ -985,6 +985,10 @@ async def _process_finance_detailed(
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     start_rrd_id = int(progress.cursor_text or progress.cursor_int or 0) if progress else 0
+    basic_snapshot = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
+    if basic_snapshot:
+        # Each collection is a fresh snapshot, never a continuation of an old page.
+        start_rrd_id = 0
     if current_day > date_to:
         await _mark_done(client_id, stream_key)
         return False
@@ -1011,7 +1015,7 @@ async def _process_finance_detailed(
             period="weekly",
             max_retry_wait_seconds=0,
             start_rrd_id=start_rrd_id,
-            replace_existing=start_rrd_id <= 0,
+            replace_existing=False,
             return_result=True,
         )
     except FinanceRateLimitBlocked as exc:
@@ -1041,7 +1045,8 @@ async def _process_finance_detailed(
         return False
 
     rows = sync_result.rows_written
-    if not sync_result.completed:
+    accepted_snapshot = basic_snapshot and sync_result.stopped_reason == "basic-pagination"
+    if not sync_result.completed and not accepted_snapshot:
         delay = spec.interval_seconds
         reason = str(sync_result.stopped_reason or "")
         if reason.startswith("retry-after:"):
@@ -1071,6 +1076,11 @@ async def _process_finance_detailed(
         rows_written=rows,
         done=True,
         cursor_text=None,
+        checkpoint_extra={
+            **finance_checkpoint,
+            "single_page_snapshot": basic_snapshot,
+            "possibly_incomplete": accepted_snapshot,
+        },
     )
     return rows > 0
 

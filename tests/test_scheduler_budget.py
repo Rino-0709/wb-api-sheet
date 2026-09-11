@@ -80,6 +80,24 @@ class SchedulerBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits.count(0), 1)
         self.assertTrue(all(w == 0 or w > 3590 for w in waits))
 
+    async def test_finance_snapshot_updates_existing_rows_and_preserves_absent(self):
+        from services.storage import finance_detailed_db as storage
+        db = storage.FinanceDetailedDbService()
+        args = dict(spreadsheet_id="snapshot-sheet", date_from=date(2026, 9, 4),
+                    date_to=date(2026, 9, 10), replace_existing=False)
+        with patch.object(storage, "get_session", self.session):
+            await db.replace_period(**args, rows=[
+                {"rrdId": 11, "rrDate": "2026-09-05", "forPay": "10"},
+                {"rrdId": 12, "rrDate": "2026-09-06", "forPay": "20"},
+            ])
+            await db.replace_period(**args, rows=[
+                {"rrdId": 11, "rrDate": "2026-09-05", "forPay": "0"},
+                {"rrdId": 13, "rrDate": "2026-09-07", "forPay": "30"},
+            ])
+            await db.replace_period(**args, rows=[])
+            rows = await db.get_rows("snapshot-sheet", args["date_from"], args["date_to"])
+        self.assertEqual({r["rrdId"]: float(r["forPay"]) for r in rows}, {11: 0, 12: 20, 13: 30})
+
     async def test_sellers_dispatch_without_waiting_for_slow_seller(self):
         release, started, fast = asyncio.Event(), asyncio.Event(), asyncio.Event()
 

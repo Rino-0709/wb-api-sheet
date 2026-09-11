@@ -33,7 +33,7 @@ promotion/count: 4/hour, 15 minutes.
 advert/v2/adverts: 1/hour, 1 hour; batches up to 50 campaigns.
 adv/v3/fullstats: 1/hour, 1 hour; batches up to 50 campaigns.
 warehouse_remains create/status/download: EACH 4/hour, 15 minutes.
-finance detailed: 2/24 hours, 12 hours; continuation consumes another slot.
+finance detailed: 2/24 hours, 12 hours; Basic snapshots do not paginate.
 feedbacks: 5/hour, 12 minutes.
 seller-info: 1/24 hours, 24 hours.
 
@@ -65,8 +65,12 @@ Implementation contract
 - Stream page responses are journaled in PostgreSQL until completion. Resuming
   ads or paginated funnel reads already successful pages locally, not from WB.
   Stock status is never replayed because task readiness changes.
-  Finance uses its persisted single-page cursor, not response replay; invalid
-  pages or stalled cursors fail without marking the stream complete.
+  Finance does not replay responses. Each Basic collection starts at rrdId=0,
+  requests weekly for the seven completed days ending yesterday (MSK), and
+  accepts one successful page without continuation. Empty success also ends
+  the collection. Failures/deferred calls remain pending. Received rows are
+  upserted by spreadsheet/rrdId; absent rows are never deleted by this stream.
+  Nonempty Basic snapshots are marked possibly_incomplete, not fully verified.
 - Completed stream journals are removed. They are data, never rate-limit state.
 - Pending stream period, cursor and journal survive nightly requeueing.
 - Initial loading owns its fixed period until completion; nightly collection
@@ -82,7 +86,7 @@ Implementation contract
   four-hour window, with hourly throttling and retry on rebuild failure.
 - Eight hours controls link delivery ONLY. It cannot guarantee every stream is
   complete: funnel needs extra slots above 1000 products; ads above 50 campaigns;
-  finance needs a terminal/continuation request; feedbacks require two calls/SKU.
+  finance accepts only its first page on Basic; feedbacks require two calls/SKU.
 - seller-info verification for a NEW token may have to wait up to 24 hours if
   that seller's slot was already used. Never bypass identity verification.
 - This project cannot reserve quota used by other applications of the seller.
