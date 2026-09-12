@@ -20,6 +20,7 @@ from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
 from services.sheets.cluster_label_layout import validate_label_layout
 from services.sheets.cluster_ad_costs import (
+    advertising_period_ratios,
     advertising_unit_costs, average_cost, advertising_totals, numeric_sum, SERVER_AD_KEYS, SERVER_DRR_KEYS, advertising_drr,
 )
 
@@ -2964,6 +2965,20 @@ async def create_rnp_cluster_sheet(
                     (average_cost(values) if key in avg_like_keys else numeric_sum(values))
                     if selected_members else ""
                 ]
+            period_days = []
+            for idx, day_spec in enumerate(column_specs):
+                if (day_spec["kind"] != "day" or not
+                        spec["start_date"] <= day_spec["date"] <= spec["end_date"]):
+                    continue
+                day_values = {key: summary_matrix_by_key[key][0][idx]
+                              for key in ("ad_spend", "ad_orders", "ad_clicks", "ad_views",
+                                          "orders_qty", "orders_rub")}
+                for key in ("buyouts_qty", "buyouts_rub"):
+                    day_values[key] = numeric_sum(
+                        [row[idx] for row in detail_matrix_by_key[key]])
+                period_days.append(day_values)
+            for key, value in advertising_period_ratios(period_days).items():
+                col_values[row_by_key[key] - DATA_START_ROW] = [value if selected_members else ""]
             update_data.append({
                 "range": f"'РНП по склейке'!{spec['col']}{DATA_START_ROW}:{spec['col']}{total_rows}",
                 "values": col_values,

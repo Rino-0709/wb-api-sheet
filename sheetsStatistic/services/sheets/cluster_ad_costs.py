@@ -3,6 +3,36 @@
 SERVER_AD_KEYS = ("ad_spend", "ad_bid", "ad_views", "ad_clicks",
                   "ad_ctr", "ad_cpc", "ad_baskets", "ad_orders")
 SERVER_DRR_KEYS = ("drr_orders", "drr_buyouts")
+PERIOD_RATIO_KEYS = (*SERVER_DRR_KEYS, "ad_ctr", "ad_cpc", "cpo", "cps")
+
+
+def advertising_period_ratios(days):
+    """Ratios of period totals; incomplete source series are not treated as zero."""
+    from math import isfinite
+
+    def total(key):
+        values = [day.get(key) for day in days]
+        if not values or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                             or not isfinite(v) for v in values):
+            return "-"
+        return sum(values)
+
+    def ratio(numerator, denominator, scale=1):
+        return numerator / denominator * scale if (
+            isinstance(numerator, (int, float))
+            and isinstance(denominator, (int, float)) and denominator > 0) else "-"
+
+    spend = total("ad_spend")
+    cpo = ratio(spend, total("ad_orders"))
+    buyout_pct = ratio(total("buyouts_qty"), total("orders_qty"), 100)
+    return {
+        "drr_orders": advertising_drr(spend, total("orders_rub")),
+        "drr_buyouts": advertising_drr(spend, total("buyouts_rub")),
+        "ad_ctr": ratio(total("ad_clicks"), total("ad_views"), 100),
+        "ad_cpc": ratio(spend, total("ad_clicks")),
+        "cpo": cpo,
+        "cps": ratio(cpo, buyout_pct, 100),
+    }
 
 
 def advertising_drr(spend, revenue):

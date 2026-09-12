@@ -119,3 +119,17 @@ rebuild rewrites them. Existing damaged headers require a one-time repair from
 the template, with a backup of the original column. Current range numbering
 matches the template; the original time/cause of the historical damage has not
 been established. This guard prevents layout drift, not arbitrary manual edits.
+
+## Weekly advertising ratios
+
+Weekly DRR (orders/buyouts), CTR, CPC and CPO are numeric ratios of daily source
+totals, not averages of daily ratios. CPS uses weekly CPO divided by the weekly
+buyout fraction (buyout quantity / order quantity). Only actual day columns in
+the week are included; synthetic week columns are excluded. Missing required
+daily sources yield "-" rather than fabricated zeros. Daily metrics and the
+existing C/D summary semantics are unchanged.
+
+Date selector handlers no longer set or consult revert flags: programmatic
+setValue does not fire onEdit. Old saved flags therefore cannot swallow the next
+manual date edit. Existing period restrictions remain in place. Install the
+updated Apps Script in the template and current spreadsheets for this fix.
