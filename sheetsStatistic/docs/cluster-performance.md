@@ -106,3 +106,16 @@ existing end-date behavior is unchanged. Both refresh routes enable this clamp.
 Install the updated manual_storage_sync.gs in the current workbook and template;
 deploying worker code alone does not update bound Apps Script projects.
 Test: node sheetsStatistic/tests/test_cluster_period_script.cjs from repo root.
+
+## Column A write safety
+
+The 614-row layout now validates every member-label range against the verified
+template before any Google writes. A shifted range or a static label inside a
+member block fails the build rather than overwriting metric headers. Regression
+tests execute the actual builder layout and label payload construction.
+
+Permanent metric names remain template-owned: neither selector refresh nor full
+rebuild rewrites them. Existing damaged headers require a one-time repair from
+the template, with a backup of the original column. Current range numbering
+matches the template; the original time/cause of the historical damage has not
+been established. This guard prevents layout drift, not arbitrary manual edits.

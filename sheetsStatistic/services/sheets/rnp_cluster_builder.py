@@ -18,6 +18,7 @@ from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
+from services.sheets.cluster_label_layout import validate_label_layout
 from services.sheets.cluster_ad_costs import (
     advertising_unit_costs, average_cost, advertising_totals, numeric_sum, SERVER_AD_KEYS, SERVER_DRR_KEYS, advertising_drr,
 )
@@ -427,6 +428,8 @@ async def create_rnp_cluster_sheet(
 
 
     total_rows = DATA_START_ROW + len(entries) - 1
+
+    validate_label_layout(entries, detail_ranges, DATA_START_ROW)
 
     n_days = (date_to - date_from).days + 1
 
