@@ -67,3 +67,20 @@ Deployment requires the user to remove the physical detail rows from both the
 template and current workbook first (delete 614-643 before 583-612 when doing
 this sequentially). No automatic physical row deletion is performed by code.
 The measurements above are historical, before this 60-row reduction.
+
+## Compact advertising layout
+
+Next reduction uses the already compact layout's row numbers: 333-362, 364-393,
+395-424, 426-455, 457-486, 488-517, 519-548 and 550-580. This removes 241 rows,
+including the first blank spacer before CPO. Advertising summaries are now
+332-339, CPO/CPS are 341-342, blank OOS is 431 and the final row is 706.
+
+Advertising spend, impressions, clicks, baskets and orders are summed from
+numeric member metrics; the bid is the mean of available member bids. CTR is
+total clicks / total impressions * 100; CPC is total spend / total clicks.
+Missing values remain distinct from zero. Daily, weekly and C/D values are
+written by the server using the existing aggregation rules. DRR and ROI no
+longer reference the removed advertising detail cells; member advertising
+spend comes from DB metrics. Sparkline visualizations are retained.
+
+Both the template and current workbooks must use this layout before deployment.

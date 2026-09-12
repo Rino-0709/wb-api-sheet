@@ -1,5 +1,27 @@
 """Advertising cost metrics, preserving the sheet's missing-value semantics."""
 
+SERVER_AD_KEYS = ("ad_spend", "ad_bid", "ad_views", "ad_clicks",
+                  "ad_ctr", "ad_cpc", "ad_baskets", "ad_orders")
+
+
+def numeric_sum(values):
+    numbers = [v for v in values if isinstance(v, (int, float))]
+    return sum(numbers) if numbers else "-"
+
+
+def advertising_totals(spend, bid, views, clicks, baskets, orders):
+    rows = dict(zip(("ad_spend", "ad_bid", "ad_views", "ad_clicks",
+                     "ad_baskets", "ad_orders"), (spend, bid, views, clicks, baskets, orders)))
+    totals = {key: (average_cost if key == "ad_bid" else numeric_sum)(
+        [row[0] for row in values if row]) for key, values in rows.items()}
+    def ratio(numerator, denominator, scale=1):
+        return numerator / denominator * scale if (
+            isinstance(numerator, (int, float)) and isinstance(denominator, (int, float))
+            and denominator > 0) else "-"
+    totals["ad_ctr"] = ratio(totals["ad_clicks"], totals["ad_views"], 100)
+    totals["ad_cpc"] = ratio(totals["ad_spend"], totals["ad_clicks"])
+    return totals
+
 
 def average_cost(values, *, exclude_zero=False):
     numbers = [v for v in values if isinstance(v, (int, float))

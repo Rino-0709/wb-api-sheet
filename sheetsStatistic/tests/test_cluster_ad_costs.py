@@ -1,4 +1,19 @@
 from services.sheets.cluster_ad_costs import advertising_unit_costs, average_cost
+from services.sheets.cluster_ad_costs import advertising_totals
+
+
+def test_advertising_totals_and_ratios():
+    result = advertising_totals([[100], [300]], [[10], [30]], [[1000], [1000]],
+                                [[10], [30]], [[1], [2]], [[2], [3]])
+    assert result == dict(ad_spend=400, ad_bid=20, ad_views=2000,
+                         ad_clicks=40, ad_baskets=3, ad_orders=5, ad_ctr=2, ad_cpc=10)
+
+
+def test_advertising_totals_missing_and_zero():
+    assert all(v == "-" for v in advertising_totals(*([["-"]],) * 6).values())
+    result = advertising_totals(*([[0]],) * 6)
+    assert result["ad_spend"] == 0
+    assert result["ad_ctr"] == result["ad_cpc"] == "-"
 
 
 def test_costs_use_cluster_totals_and_buyout_percentage():

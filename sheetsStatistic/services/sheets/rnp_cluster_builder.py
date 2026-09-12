@@ -18,7 +18,9 @@ from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
-from services.sheets.cluster_ad_costs import advertising_unit_costs, average_cost
+from services.sheets.cluster_ad_costs import (
+    advertising_unit_costs, average_cost, advertising_totals, numeric_sum, SERVER_AD_KEYS,
+)
 
 
 def _rgb(r: int, g: int, b: int) -> dict[str, float]:
@@ -292,23 +294,22 @@ async def create_rnp_cluster_sheet(
 
     add_row("blank_before_ads", "", row_type="blank")
 
-    add_detail_block("ad_spend", "Расходы на рекламу")
+    add_row("ad_spend", "Расходы на рекламу")
 
-    add_detail_block("ad_bid", "Рекламная ставка")
+    add_row("ad_bid", "Рекламная ставка")
 
-    add_detail_block("ad_views", "Показы из рекламы")
+    add_row("ad_views", "Показы из рекламы")
 
-    add_detail_block("ad_clicks", "Клики из рекламы")
+    add_row("ad_clicks", "Клики из рекламы")
 
-    add_detail_block("ad_ctr", "CTR из рекламы")
+    add_row("ad_ctr", "CTR из рекламы")
 
-    add_detail_block("ad_cpc", "СРС из рекламы")
+    add_row("ad_cpc", "СРС из рекламы")
 
-    add_detail_block("ad_baskets", "Корзины из рекламы")
+    add_row("ad_baskets", "Корзины из рекламы")
 
-    add_detail_block("ad_orders", "Заказы из рекламы")
+    add_row("ad_orders", "Заказы из рекламы")
 
-    add_row("blank_before_cpo_1", "", row_type="blank")
 
     add_row("blank_before_cpo_2", "", row_type="blank")
 
@@ -425,7 +426,7 @@ async def create_rnp_cluster_sheet(
     detail_ranges["profit_day"] = (start_row, end_row)
 
     # Keep the sheet tall enough for the reference row-group layout.
-    CLUSTER_TARGET_ROW_COUNT = 947
+    CLUSTER_TARGET_ROW_COUNT = 706
     while DATA_START_ROW + len(entries) - 1 < CLUSTER_TARGET_ROW_COUNT:
 
         add_row(f"padding_{len(entries)}", "", row_type="blank")
@@ -730,30 +731,22 @@ async def create_rnp_cluster_sheet(
         (238, 268, 2, True),
         (269, 299, 2, True),
         (300, 330, 1, True),
-        (332, 362, 1, True),
-        (363, 393, 1, True),
-        (394, 424, 1, True),
-        (425, 455, 1, True),
-        (456, 486, 1, True),
-        (487, 517, 1, True),
-        (518, 548, 1, True),
-        (549, 580, 1, True),
-        (586, 648, 1, True),
-        (587, 617, 2, True),
-        (618, 648, 2, True),
-        (650, 671, 1, True),
-        (673, 675, 1, False),
-        (679, 741, 1, True),
-        (680, 710, 2, True),
-        (711, 741, 2, True),
-        (743, 805, 1, True),
-        (744, 774, 2, True),
-        (775, 805, 2, True),
-        (807, 869, 1, True),
-        (808, 838, 2, True),
-        (839, 869, 2, True),
-        (885, 915, 1, True),
-        (917, 947, 1, True),
+        (345, 407, 1, True),
+        (346, 376, 2, True),
+        (377, 407, 2, True),
+        (409, 430, 1, True),
+        (432, 434, 1, False),
+        (438, 500, 1, True),
+        (439, 469, 2, True),
+        (470, 500, 2, True),
+        (502, 564, 1, True),
+        (503, 533, 2, True),
+        (534, 564, 2, True),
+        (566, 628, 1, True),
+        (567, 597, 2, True),
+        (598, 628, 2, True),
+        (644, 674, 1, True),
+        (676, 706, 1, True),
     ]
 
 
@@ -1130,7 +1123,7 @@ async def create_rnp_cluster_sheet(
         row_type = entry["type"]
         if row_type in ("blank", "empty", "section"):
             return ""
-        if key in {"cpo", "cps"}:
+        if key in {*SERVER_AD_KEYS, "cpo", "cps"}:
             return ""  # Weekly numeric overrides are computed on the server.
 
         week_range = (
@@ -1178,6 +1171,14 @@ async def create_rnp_cluster_sheet(
         else:
             formula = f'=ЕСЛИ($A$1="";"";ЕСЛИ(СЧЁТ({week_range})>0;СУММ({week_range});"-"))'
         return _localize_formula_number_literals(formula)
+
+    def _member_ad_spend(index: int, day: date) -> str:
+        metrics = cluster_db_metrics.get(day.isoformat(), ClusterDayMetrics())
+        info = selected_members[index - 1] if 0 < index <= len(selected_members) else None
+        metric = metrics.members.get(info["nm_id"]) if info else None
+        if info and not metrics.has_ad_data:
+            return '\"-\"'
+        return str(round(metric.ad_spend, 2) if metric and metrics.has_ad_data else 0)
 
     formula_rows: list[dict[str, Any]] = []
     n_formula_rows = total_rows - DATA_START_ROW + 1
@@ -1319,7 +1320,7 @@ async def create_rnp_cluster_sheet(
 
                 elif key.startswith("drr_organic__detail_"):
 
-                    formula = "=" + _safe_div(f"{col}{row_by_key[f'ad_spend__detail_{member_index}']}", f"{col}{row_by_key[f'organic_rub__detail_{member_index}']}", "*100")
+                    formula = "=" + _safe_div(_member_ad_spend(member_index, spec["date"]), f"{col}{row_by_key[f'organic_rub__detail_{member_index}']}", "*100")
 
                 elif key == "drr_organic":
 
@@ -1347,81 +1348,8 @@ async def create_rnp_cluster_sheet(
 
                     formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;AVERAGE({col}{start_row}:{col}{end_row});"-")'
 
-                elif key.startswith("ad_spend__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_spend":
-
-                    start_row, end_row = detail_ranges["ad_spend"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
-
-                elif key.startswith("ad_bid__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_bid":
-
-                    start_row, end_row = detail_ranges["ad_bid"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;AVERAGE({col}{start_row}:{col}{end_row});"-")'
-
-                elif key.startswith("ad_views__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_views":
-
-                    start_row, end_row = detail_ranges["ad_views"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
-
-                elif key.startswith("ad_clicks__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_clicks":
-
-                    start_row, end_row = detail_ranges["ad_clicks"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
-
-                elif key.startswith("ad_ctr__detail_"):
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key[f'ad_clicks__detail_{member_index}']}", f"{col}{row_by_key[f'ad_views__detail_{member_index}']}", "*100")
-
-                elif key == "ad_ctr":
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key['ad_clicks']}", f"{col}{row_by_key['ad_views']}", "*100")
-
-                elif key.startswith("ad_cpc__detail_"):
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key[f'ad_spend__detail_{member_index}']}", f"{col}{row_by_key[f'ad_clicks__detail_{member_index}']}")
-
-                elif key == "ad_cpc":
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key['ad_spend']}", f"{col}{row_by_key['ad_clicks']}")
-
-                elif key.startswith("ad_baskets__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_baskets":
-
-                    start_row, end_row = detail_ranges["ad_baskets"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
-
-                elif key.startswith("ad_orders__detail_"):
-
-                    formula = '="-"'
-
-                elif key == "ad_orders":
-
-                    start_row, end_row = detail_ranges["ad_orders"]
-
-                    formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
+                elif key in SERVER_AD_KEYS:
+                    formula = ""
 
                 elif key in {"cpo", "cps"}:
                     formula = ""  # Server-calculated values are applied below.
@@ -1624,11 +1552,11 @@ async def create_rnp_cluster_sheet(
 
                             f'=IF(AND(ISNUMBER({col}{profit_detail_row});'
 
-                            f'(N({col}{row_by_key[f"ad_spend__detail_{member_index}"]})+N({ext_marketing_detail}))>0);'
+                            f'(N({_member_ad_spend(member_index, spec["date"])})+N({ext_marketing_detail}))>0);'
 
                             f'{col}{profit_detail_row}/'
 
-                            f'(N({col}{row_by_key[f"ad_spend__detail_{member_index}"]})+N({ext_marketing_detail}))*100;"-")'
+                            f'(N({_member_ad_spend(member_index, spec["date"])})+N({ext_marketing_detail}))*100;"-")'
 
                         )
 
@@ -1883,7 +1811,7 @@ async def create_rnp_cluster_sheet(
         }
         for row_num in sorted(section_rows)
     ]
-    removed_cluster_rows = sorted({672, 676, 677})
+    removed_cluster_rows = sorted({431, 435, 436})
     removed_cluster_row_clear_data: list[dict[str, Any]] = []
     if removed_cluster_rows:
         group_start = removed_cluster_rows[0]
@@ -1905,6 +1833,7 @@ async def create_rnp_cluster_sheet(
 
 
     summary_row_keys = (
+        *SERVER_AD_KEYS,
         "cpo",
         "cps",
         "orders_qty",
@@ -1941,12 +1870,6 @@ async def create_rnp_cluster_sheet(
         "carts_qty",
         "drr_orders_detail",
         "drr_buyouts",
-        "ad_spend",
-        "ad_bid",
-        "ad_views",
-        "ad_clicks",
-        "ad_baskets",
-        "ad_orders",
         "buyouts_qty",
         "buyouts_rub",
         "frozen_cost_stock",
@@ -2368,7 +2291,6 @@ async def create_rnp_cluster_sheet(
 
             artificial_rub_row = row_by_key[f"artificial_rub__detail_{member_index}"]
 
-            ad_spend_row = row_by_key[f"ad_spend__detail_{member_index}"]
 
             buyouts_qty_row = row_by_key[f"buyouts_qty__detail_{member_index}"]
 
@@ -2551,18 +2473,18 @@ async def create_rnp_cluster_sheet(
         _set_detail_column("carts_qty", col_idx, carts_values)
         _set_detail_column("drr_orders_detail", col_idx, drr_orders_detail_values)
         _set_detail_column("drr_buyouts", col_idx, drr_buyouts_values)
+        totals = advertising_totals(
+            ad_spend_values, ad_bid_values, ad_views_values, ad_clicks_values,
+            ad_baskets_values, ad_orders_values,
+        )
+        for key, value in totals.items():
+            _set_summary_value(key, col_idx, value if selected_members else "")
         cpo, cps = advertising_unit_costs(
             ad_spend_values, ad_orders_values,
             summary_matrix_by_key["buyout_pct"][0][col_idx],
         )
         _set_summary_value("cpo", col_idx, cpo if selected_members else "")
         _set_summary_value("cps", col_idx, cps if selected_members else "")
-        _set_detail_column("ad_spend", col_idx, ad_spend_values)
-        _set_detail_column("ad_bid", col_idx, ad_bid_values)
-        _set_detail_column("ad_views", col_idx, ad_views_values)
-        _set_detail_column("ad_clicks", col_idx, ad_clicks_values)
-        _set_detail_column("ad_baskets", col_idx, ad_baskets_values)
-        _set_detail_column("ad_orders", col_idx, ad_orders_values)
         _set_detail_column("buyouts_qty", col_idx, buyouts_qty_values)
         _set_detail_column("buyouts_rub", col_idx, buyouts_rub_values)
         _set_detail_column("frozen_cost_stock", col_idx, frozen_cost_stock_values)
@@ -2950,10 +2872,8 @@ async def create_rnp_cluster_sheet(
         (231, 233),
         (235, 235),
         (237, 330),
-        (364, 393),
-        (456, 487),
-        (488, 517),
-        (582, 583),
+        (336, 337),
+        (341, 342),
     ):
         d_only_average_rows.update(range(start_row, end_row + 1))
     d_only_average_rows.update({
@@ -2976,14 +2896,14 @@ async def create_rnp_cluster_sheet(
     }
 
     c_suppressed_rows = {
-        *range(650, 672),
-        *range(673, 676),
-        *range(679, 681),
-        711,
-        *range(743, 745),
-        807,
-        808,
-        839,
+        *range(409, 431),
+        *range(432, 435),
+        *range(438, 440),
+        470,
+        *range(502, 504),
+        566,
+        567,
+        598,
     }
 
     d_average_only_rows = {
@@ -3098,13 +3018,14 @@ async def create_rnp_cluster_sheet(
         update_data: list[dict[str, Any]] = []
         for spec in week_specs:
             col_values = [[_cluster_week_formula(spec, row_num)] for row_num in range(DATA_START_ROW, total_rows + 1)]
-            for key in ("cpo", "cps"):
+            for key in (*SERVER_AD_KEYS, "cpo", "cps"):
                 values = [summary_matrix_by_key[key][0][idx]
                           for idx, day_spec in enumerate(column_specs)
                           if day_spec["kind"] == "day"
                           and spec["start_date"] <= day_spec["date"] <= spec["end_date"]]
                 col_values[row_by_key[key] - DATA_START_ROW] = [
-                    average_cost(values) if selected_members else ""
+                    (average_cost(values) if key in avg_like_keys else numeric_sum(values))
+                    if selected_members else ""
                 ]
             update_data.append({
                 "range": f"'РНП по склейке'!{spec['col']}{DATA_START_ROW}:{spec['col']}{total_rows}",
@@ -3148,14 +3069,17 @@ async def create_rnp_cluster_sheet(
                 total_value = ""
                 one_order_value = _cluster_cd_avg_formula(row_num, exclude_zero=False)
 
-            if entries[row_num - DATA_START_ROW]["key"] in {"cpo", "cps"}:
+            if entries[row_num - DATA_START_ROW]["key"] in {*SERVER_AD_KEYS, "cpo", "cps"}:
                 key = entries[row_num - DATA_START_ROW]["key"]
-                total_value = ""
+                values = [summary_matrix_by_key[key][0][idx]
+                          for idx, spec in enumerate(column_specs) if spec["kind"] == "day"]
+                total_value = ("" if row_num in d_only_average_rows else
+                               average_cost(values, exclude_zero=True) if key in avg_like_keys
+                               and row_num not in sum_and_average_rows else numeric_sum(values))
                 one_order_value = average_cost(
-                    [summary_matrix_by_key[key][0][idx]
-                     for idx, spec in enumerate(column_specs) if spec["kind"] == "day"],
-                    exclude_zero=True,
-                ) if selected_members else ""
+                    values, exclude_zero=row_num in d_only_average_rows or row_num in sum_and_average_rows)
+                if not selected_members:
+                    total_value = one_order_value = ""
 
             update_data.append({
                 "range": f"'РНП по склейке'!C{row_num}:D{row_num}",
