@@ -1194,7 +1194,7 @@ function refreshSkuSheetFromApi_(forceFull) {
     restoreSkuStatusFormula_();
     return 0;
   }
-  const period = getSkuRefreshPeriod_();
+  const period = getSkuRefreshPeriod_(true);
   if (period) {
     payload.date_from = toDateKey_(period.dateFrom);
     payload.date_to = toDateKey_(period.dateTo);
