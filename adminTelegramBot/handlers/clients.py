@@ -8,44 +8,103 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, Message
 from sqlalchemy import func, select
+from sqlalchemy.orm import load_only
 
-from database.models import AdminEvent, ClientAccount, ClientSpreadsheet, User
+from database.models import AdminEvent, ClientAccount, UserCabinet, User
 from database.session import get_session
 
 router = Router(name="clients")
+
+ACCOUNT_FIELDS = (User.id, User.telegram_id, User.username, User.first_name,
+                  User.last_name, User.is_blocked, User.created_at)
+
+
+def account_rows_query():
+    cabinet_count = (select(func.count(UserCabinet.id))
+                     .where(UserCabinet.telegram_id == User.telegram_id)
+                     .correlate(User).scalar_subquery())
+    return (select(User, cabinet_count.label("cabinet_count"))
+            .options(load_only(*ACCOUNT_FIELDS))
+            .order_by(User.created_at.desc(), User.id.desc()))
+
+
+def account_name(user: User) -> str:
+    return (" ".join(p for p in (user.first_name, user.last_name) if p).strip()
+            or user.username or str(user.telegram_id))
 
 
 @router.message(Command("clients"))
 async def cmd_clients(message: Message) -> None:
     async with get_session() as session:
-        total = (await session.execute(select(func.count()).select_from(ClientAccount))).scalar() or 0
-        active = (
+        total = (await session.execute(select(func.count()).select_from(User))).scalar() or 0
+        available = (
             await session.execute(
-                select(func.count()).select_from(ClientAccount).where(ClientAccount.is_active == True)
+                select(func.count()).select_from(User).where(User.is_blocked.is_(False))
             )
         ).scalar() or 0
-        rows = (
-            await session.execute(
-                select(ClientAccount, ClientSpreadsheet)
-                .outerjoin(ClientSpreadsheet, ClientSpreadsheet.client_id == ClientAccount.id)
-                .order_by(ClientAccount.created_at.desc())
-                .limit(15)
-            )
-        ).all()
+        cabinets = (await session.execute(select(func.count()).select_from(UserCabinet))).scalar() or 0
+        rows = (await session.execute(account_rows_query().limit(15))).all()
 
     lines = [
-        "<b>Клиенты</b>",
-        f"Всего: <b>{total}</b>",
-        f"Активных: <b>{active}</b>",
+        "<b>Telegram-аккаунты</b>",
+        f"Всего аккаунтов: <b>{total}</b>",
+        f"Не заблокированы: <b>{available}</b>",
+        f"Кабинетов: <b>{cabinets}</b> — /cabinets",
         "",
     ]
-    for client, sheet in rows:
+    for user, cabinet_count in rows:
         lines.append(
-            f"• <b>{escape(client.display_name or client.platform_user_id)}</b> "
-            f"[{escape(client.status.value)}] "
-            f"{escape(sheet.spreadsheet_id) if sheet else 'без таблицы'}"
+            f"• <b>{escape(account_name(user)[:100])}</b> "
+            f"TG: <code>{user.telegram_id}</code> — кабинетов: {cabinet_count}"
+            + (" [заблокирован]" if user.is_blocked else "")
         )
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    if total > len(rows):
+        lines.append(f"Показаны последние {len(rows)} аккаунтов. Полный список: /export_clients")
+    chunk = ""
+    for line in lines:
+        if len(chunk) + len(line) + 1 > 3500:
+            await message.answer(chunk, parse_mode="HTML")
+            chunk = ""
+        chunk += line + "\n"
+    if chunk:
+        await message.answer(chunk, parse_mode="HTML")
+
+
+@router.message(Command("cabinets"))
+async def cmd_cabinets(message: Message) -> None:
+    async with get_session() as session:
+        total = (await session.execute(select(func.count()).select_from(UserCabinet))).scalar() or 0
+        enabled = (await session.execute(select(func.count()).select_from(UserCabinet)
+                   .where(UserCabinet.is_active.is_(True)))).scalar() or 0
+        rows = (await session.execute(
+            select(UserCabinet, User, ClientAccount.status)
+            .options(load_only(*ACCOUNT_FIELDS))
+            .outerjoin(User, User.telegram_id == UserCabinet.telegram_id)
+            .outerjoin(ClientAccount, ClientAccount.id == UserCabinet.client_id)
+            .order_by(UserCabinet.created_at.desc(), UserCabinet.id.desc()).limit(15)
+        )).all()
+    header = (f"<b>Кабинеты WB</b>\nВсего: <b>{total}</b>\n"
+              f"Включено: <b>{enabled}</b>\nВладельцы: /clients\n")
+    parts = [header]
+    for cabinet, user, status in rows:
+        owner = escape(account_name(user)[:100]) if user else str(cabinet.telegram_id)
+        parts.append(
+            f"\n• <b>{escape((cabinet.cabinet_name or str(cabinet.id))[:100])}</b> "
+            f"[{escape(status.value) if status else 'неизвестно'}]\n"
+            f"Владелец: {owner}, TG: <code>{cabinet.telegram_id}</code>\n"
+            f"{escape(cabinet.spreadsheet_id) if cabinet.spreadsheet_id else 'без таблицы'}\n"
+        )
+    if total > len(rows):
+        parts.append(f"\nПоказаны последние {len(rows)} кабинетов из {total}.")
+    # Keep complete HTML records together and below Telegram's message limit.
+    chunk = ""
+    for part in parts:
+        if len(chunk) + len(part) > 3500:
+            await message.answer(chunk, parse_mode="HTML")
+            chunk = ""
+        chunk += part
+    if chunk:
+        await message.answer(chunk, parse_mode="HTML")
 
 
 @router.message(Command("events"))
@@ -76,9 +135,7 @@ async def cmd_export_clients(message: Message) -> None:
     async with get_session() as session:
         rows = (
             await session.execute(
-                select(ClientAccount, ClientSpreadsheet)
-                .outerjoin(ClientSpreadsheet, ClientSpreadsheet.client_id == ClientAccount.id)
-                .order_by(ClientAccount.created_at.asc())
+                account_rows_query()
             )
         ).all()
 
@@ -86,42 +143,30 @@ async def cmd_export_clients(message: Message) -> None:
     writer = csv.writer(buf, delimiter=";")
     writer.writerow(
         [
-            "client_id",
-            "platform",
-            "platform_user_id",
+            "user_id",
+            "telegram_id",
             "username",
             "display_name",
-            "status",
-            "is_active",
-            "worker_id",
-            "spreadsheet_id",
-            "spreadsheet_url",
-            "subscription_state",
-            "expires_at",
+            "is_blocked",
+            "cabinet_count",
             "created_at",
         ]
     )
-    for client, sheet in rows:
+    for user, cabinet_count in rows:
         writer.writerow(
             [
-                client.id,
-                client.platform.value,
-                client.platform_user_id,
-                client.platform_username or "",
-                client.display_name or "",
-                client.status.value,
-                client.is_active,
-                client.worker_id or "",
-                sheet.spreadsheet_id if sheet else "",
-                sheet.spreadsheet_url if sheet else "",
-                "",
-                "",
-                client.created_at.isoformat() if client.created_at else "",
+                user.id,
+                user.telegram_id,
+                user.username or "",
+                account_name(user),
+                user.is_blocked,
+                cabinet_count,
+                user.created_at.isoformat() if user.created_at else "",
             ]
         )
     payload = buf.getvalue().encode("utf-8-sig")
     document = BufferedInputFile(payload, filename="clients_export.csv")
-    await message.answer_document(document, caption="Экспорт клиентов")
+    await message.answer_document(document, caption="Экспорт Telegram-аккаунтов (одна строка на аккаунт)")
 
 
 @router.message(Command("find_user"))

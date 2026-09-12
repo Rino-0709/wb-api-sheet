@@ -17,9 +17,10 @@ router = Router(name="start")
 HELP_TEXT = (
     "<b>Admin bot команды</b>\n\n"
     "<u>Клиенты:</u>\n"
-    "<code>/clients</code> — сводка по клиентам\n"
+    "<code>/clients</code> — Telegram-аккаунты и количество кабинетов\n"
+    "<code>/cabinets</code> — кабинеты WB, владельцы и таблицы\n"
     "<code>/find_user &lt;username&gt;</code> — найти telegram_id\n"
-    "<code>/export_clients</code> — CSV всех клиентов\n"
+    "<code>/export_clients</code> — CSV Telegram-аккаунтов\n"
     "<code>/grant_free &lt;telegram_id&gt; [days]</code> — выдать подписку\n"
     "<code>/create_sheet &lt;telegram_id&gt; &lt;wb_api_key&gt;</code> — создать таблицу\n"
     "<code>/trigger &lt;telegram_id&gt;</code> — обновить вручную\n\n"

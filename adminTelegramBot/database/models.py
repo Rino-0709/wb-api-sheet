@@ -211,6 +211,20 @@ class ClientAccount(Base):
     )
 
 
+class UserCabinet(Base):
+    """Read-only projection of worker-owned cabinets; never includes WB tokens."""
+
+    __tablename__ = "user_sheets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    client_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    cabinet_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    spreadsheet_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class ClientSpreadsheet(Base):
     __tablename__ = "client_spreadsheet"
 
