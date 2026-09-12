@@ -341,7 +341,7 @@ async def create_rnp_cluster_sheet(
 
         add_row(f"warehouse_{idx}", warehouse_name)
 
-    add_row("days_to_oos", "Дней до OOS")
+    add_row("blank_oos", "", row_type="blank")
 
     add_row("moving_total", "Еще катается (шт)")
 
@@ -1118,7 +1118,7 @@ async def create_rnp_cluster_sheet(
 
         "drr_orders", "drr_organic", "drr_orders_detail", "drr_buyouts", "ad_bid", "ad_ctr",
 
-        "ad_cpc", "cpo", "cps", "buyout_pct", "marketing_pct", "days_to_oos", "cost_sum", "fbs_stock",
+        "ad_cpc", "cpo", "cps", "buyout_pct", "marketing_pct", "cost_sum", "fbs_stock",
 
         "logistics_to", "logistics_back", "roi_day", "avg_profit_per_sale",
 
@@ -1184,27 +1184,6 @@ async def create_rnp_cluster_sheet(
     first_col = column_specs[0]["col"]
     formula_matrix: list[list[str]] | None = None
     weekly_formula_data: list[dict[str, Any]] = []
-    day_col_letters = [spec["col"] for spec in column_specs if spec["kind"] == "day"]
-
-    def _weighted_orders_speed_formula(current_date: date) -> str:
-        day_position = (current_date - date_from).days
-        if day_position < 0 or day_position >= len(day_col_letters):
-            return "0"
-
-        def _window_avg(window_size: int) -> str:
-            start_pos = max(0, day_position - window_size + 1)
-            refs = [f'{day_col_letters[idx]}{row_by_key["orders_qty"]}' for idx in range(start_pos, day_position + 1)]
-            if not refs:
-                return "0"
-            if len(refs) == 1:
-                return f'N({refs[0]})'
-            return f'AVERAGE({";".join(refs)})'
-
-        avg_30 = _window_avg(30)
-        avg_7 = _window_avg(7)
-        avg_3 = _window_avg(3)
-        avg_1 = _window_avg(1)
-        return f'(({avg_30})*0.15+({avg_7})*0.30+({avg_3})*0.45+({avg_1})*0.10)'
 
     if True:
         # Build the day-formula grid in both paths. Fast refreshes overwrite
@@ -1521,16 +1500,6 @@ async def create_rnp_cluster_sheet(
 
                     formula = f'=N({col}{row_by_key["moving_to_customer"]})+N({col}{row_by_key["moving_from_customer"]})'
 
-                elif key == "days_to_oos":
-
-                    weighted_speed = _weighted_orders_speed_formula(spec["date"])
-                    total_stock_ref = f'N({col}{row_by_key["fbs_stock"]})+N({col}{row_by_key["wb_stock"]})'
-                    formula = (
-                        f'=IF(AND(({weighted_speed})>0;'
-                        f'ISNUMBER({col}{row_by_key["fbs_stock"]});'
-                        f'ISNUMBER({col}{row_by_key["wb_stock"]}));'
-                        f'({total_stock_ref})/({weighted_speed});"-")'
-                    )
 
                 elif key == "capitalization":
 
@@ -1938,7 +1907,7 @@ async def create_rnp_cluster_sheet(
         }
         for row_num in sorted(section_rows)
     ]
-    removed_cluster_rows = sorted({736, 737})
+    removed_cluster_rows = sorted({732, 736, 737})
     removed_cluster_row_clear_data: list[dict[str, Any]] = []
     if removed_cluster_rows:
         group_start = removed_cluster_rows[0]
@@ -2015,7 +1984,6 @@ async def create_rnp_cluster_sheet(
         key: [[""] * n_formula_cols]
         for key in summary_row_keys
     }
-    days_to_oos_matrix = [[""] * n_formula_cols]
     detail_matrix_by_key: dict[str, list[list[Any]]] = {
         key: [[""] * n_formula_cols for _ in range(detail_ranges[key][1] - detail_ranges[key][0] + 1)]
         for key in detail_block_keys
@@ -2049,7 +2017,6 @@ async def create_rnp_cluster_sheet(
         for col_idx, spec in enumerate(column_specs)
         if spec["kind"] == "day"
     ]
-    cluster_daily_order_counts: list[float] = []
 
     my_products_cost_lookup = current_cost_lookup
 
@@ -2197,29 +2164,6 @@ async def create_rnp_cluster_sheet(
             else:
                 _set_summary_value("logistics_total", col_idx, "-")
 
-            cluster_daily_order_counts.append(float(day_metrics.order_count or 0))
-            def _weighted_cluster_speed() -> float:
-                if not cluster_daily_order_counts:
-                    return 0.0
-                def _window_avg(window_size: int) -> float:
-                    values = cluster_daily_order_counts[-window_size:]
-                    if not values:
-                        return 0.0
-                    return sum(values) / len(values)
-                return (
-                    _window_avg(30) * 0.15
-                    + _window_avg(7) * 0.30
-                    + _window_avg(3) * 0.45
-                    + _window_avg(1) * 0.10
-                )
-
-            weighted_speed = _weighted_cluster_speed()
-            total_stock_qty = float(day_metrics.fbs_qty or 0) + float(day_metrics.warehouse_total_qty or 0)
-            days_to_oos_matrix[0][col_idx] = (
-                round(total_stock_qty / weighted_speed, 6)
-                if weighted_speed > 0
-                else "-"
-            )
 
 
         artificial_qty_values: list[list[Any]] = []
@@ -2720,11 +2664,6 @@ async def create_rnp_cluster_sheet(
             row_num,
             summary_matrix_by_key[row_key],
         ))
-    db_override_data.extend(_segment_override_ranges(
-        row_by_key["days_to_oos"],
-        row_by_key["days_to_oos"],
-        days_to_oos_matrix,
-    ))
     for detail_key in detail_block_keys:
         start_row, end_row = detail_ranges[detail_key]
         db_override_data.extend(_segment_override_ranges(
@@ -3038,7 +2977,6 @@ async def create_rnp_cluster_sheet(
         row_by_key["marketing_pct"],
         row_by_key["cost_sum"],
         row_by_key["fbs_stock"],
-        row_by_key["days_to_oos"],
     })
     d_only_average_rows.update(range(row_by_key["roi_day"], detail_ranges["roi_day"][1] + 1))
     d_only_average_rows.update(range(row_by_key["avg_profit_per_sale"], row_by_key["avg_profit_per_sale"] + 1))
