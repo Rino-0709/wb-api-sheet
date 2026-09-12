@@ -13,6 +13,7 @@ from loguru import logger
 
 from config import settings
 from services import nightly_window
+from services.sheets import build_profile
 from services.metrics import (
     GOOGLE_SHEETS_BACKOFFS,
     GOOGLE_SHEETS_INFLIGHT,
@@ -169,7 +170,10 @@ class _GoogleSheetsRateLimiter:
     def execute(self, kind: str, label: str, func: Callable[[], Any], *, retries: int = 6, deadline=None) -> Any:
         last_exc: Exception | None = None
         for attempt in range(retries):
+            queued_at = time.perf_counter()
             self._acquire_slot(kind, deadline)
+            build_profile.google(kind, 'queue', time.perf_counter() - queued_at)
+            build_profile.size(google_attempts=1)
             request_started_at = time.perf_counter()
             try:
                 nightly_window.check(deadline)
@@ -200,11 +204,14 @@ class _GoogleSheetsRateLimiter:
                     f"attempt {attempt + 1}/{retries}, waiting {wait:.1f}s: {exc}"
                 )
             finally:
+                build_profile.google(kind, 'http', time.perf_counter() - request_started_at)
                 GOOGLE_SHEETS_REQUEST_DURATION.labels(kind).observe(
                     time.perf_counter() - request_started_at
                 )
                 self._release_slot()
+            backoff_started = time.perf_counter()
             time.sleep(wait)
+            build_profile.google(kind, 'backoff', time.perf_counter() - backoff_started)
 
         if last_exc is None:
             raise RuntimeError("Google Sheets queued execute failed without exception")

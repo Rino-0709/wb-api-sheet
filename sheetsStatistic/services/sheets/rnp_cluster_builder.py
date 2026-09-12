@@ -16,12 +16,14 @@ from database.session import get_session
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
+from services.sheets import build_profile
 
 
 def _rgb(r: int, g: int, b: int) -> dict[str, float]:
     return {"red": r / 255.0, "green": g / 255.0, "blue": b / 255.0}
 
 
+@build_profile.profiled
 async def create_rnp_cluster_sheet(
 
     self,
@@ -450,6 +452,7 @@ async def create_rnp_cluster_sheet(
         "'Мои товары'!A4:P",
     ]
 
+    build_profile.stage('read_inputs')
     initial_ranges = await self._run_sync(
         self._svc.spreadsheets().values().batchGet(
             spreadsheetId=sid,
@@ -691,6 +694,8 @@ async def create_rnp_cluster_sheet(
                     by_day[day_key] = round(value, 2)
 
 
+    build_profile.stage('db_metrics')
+    build_profile.size(members=len(selected_members), rows=total_rows, days=n_days)
     cluster_db_metrics = await RnpClusterMetricsService().build_metrics(
 
         spreadsheet_id=sid,
@@ -704,6 +709,7 @@ async def create_rnp_cluster_sheet(
     )
 
 
+    build_profile.stage('layout_and_planning')
     # Exact row-group layout from the reference 'РНП по склейке' sheet.
     # Tuples are raw Sheets API indices: (startIndex, endIndex, depth, collapsed).
     cluster_row_groups: list[tuple[int, int, int, bool]] = [
@@ -1095,7 +1101,9 @@ async def create_rnp_cluster_sheet(
 
         return planning_qty_by_nm, marketing_pct_by_day, marketing_amount_by_day
 
+    build_profile.stage('planning_load')
     planning_qty_by_nm, planning_marketing_pct_by_day, planning_marketing_amount_by_day = await _load_cluster_planning_state()
+    build_profile.stage('formula_generation')
 
 
     # helper_data was here — now lives on '_Технический' sheet.
@@ -1718,6 +1726,7 @@ async def create_rnp_cluster_sheet(
             "range": f"'РНП по склейке'!{first_col}{DATA_START_ROW}:{last_col}{total_rows}",
             "values": formula_matrix,
         }]
+    build_profile.stage('layout_write')
     if layout_changed or not fast_values_only:
         sheet_grid = await self._run_sync(
             self._svc.spreadsheets().get(
@@ -1816,6 +1825,8 @@ async def create_rnp_cluster_sheet(
             if not current_chunk:
                 return
             chunk = current_chunk
+            build_profile.size(value_chunks=1, cells=sum(len(row) for item in chunk for row in item.get('values', [])),
+                               payload_bytes=len(json.dumps(chunk, ensure_ascii=False).encode('utf-8')))
             current_chunk = []
             current_bytes = 64
             chunk_count += 1
@@ -1848,6 +1859,7 @@ async def create_rnp_cluster_sheet(
             )
 
     async def _write_formula_matrix_in_chunks() -> None:
+        build_profile.stage('write_matrix')
         if formula_matrix is None:
             return
         # Fast refreshes must also rewrite the full formula grid. Otherwise
@@ -1856,6 +1868,7 @@ async def create_rnp_cluster_sheet(
         chunk_rows = 500
         for chunk_start in range(0, n_formula_rows, chunk_rows):
             chunk_end = min(chunk_start + chunk_rows, n_formula_rows)
+            build_profile.size(matrix_cells=sum(len(row) for row in formula_matrix[chunk_start:chunk_end]), matrix_chunks=1)
             row_start = DATA_START_ROW + chunk_start
             row_end = DATA_START_ROW + chunk_end - 1
             await self._run_sync(
@@ -3191,8 +3204,10 @@ async def create_rnp_cluster_sheet(
             })
         return update_data
 
+    build_profile.stage('prepare_overrides')
     if fast_values_only:
         await _write_formula_matrix_in_chunks()
+        build_profile.stage('write_overrides')
         week_formula_data = _build_cluster_week_formula_data()
         cd_formula_data = _build_cluster_cd_formula_data()
         combined_user_entered = (
@@ -3215,11 +3230,13 @@ async def create_rnp_cluster_sheet(
                 value_input_option="USER_ENTERED",
             )
         if layout_changed or not skip_formatting:
+            build_profile.stage('formatting')
             await _apply_cluster_minimal_formatting()
         logger.success(f"РНП по склейке: fast values ready ({n_days} date columns, {len(selected_members)} members)")
         return
 
     await _write_formula_matrix_in_chunks()
+    build_profile.stage('write_overrides')
     week_formula_data = _build_cluster_week_formula_data()
     cd_formula_data = _build_cluster_cd_formula_data()
     combined_user_entered = (

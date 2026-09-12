@@ -18,6 +18,24 @@
   "links": [],
   "panels": [
     {
+      "id": 20,
+      "title": "Cluster build stages: mean seconds",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 37},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [{"refId": "A", "expr": "sum by(stage)(increase(wb_cluster_stage_seconds_sum[30m])) / sum by(stage)(increase(wb_cluster_stage_seconds_count[30m]))", "legendFormat": "{{stage}}"}]
+    },
+    {
+      "id": 21,
+      "title": "Cluster Google: queue / HTTP / backoff",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 37},
+      "fieldConfig": {"defaults": {"unit": "s"}},
+      "targets": [{"refId": "A", "expr": "sum by(stage,kind,part)(increase(wb_cluster_google_seconds_sum[30m]))", "legendFormat": "{{stage}} {{kind}} {{part}}"}]
+    },
+    {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {
         "defaults": {
