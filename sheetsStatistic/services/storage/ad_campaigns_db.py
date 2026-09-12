@@ -86,6 +86,17 @@ def _model_to_row(model: AdCampaignDaily) -> AdCampaignRow:
 
 
 class AdCampaignsDbService:
+    async def upsert_partial(self, spreadsheet_id: str, rows: list[AdCampaignRow]) -> None:
+        # Unknown batches must neither erase old rows nor mark dates complete.
+        payloads = [_row_to_payload(spreadsheet_id, row) for row in rows]
+        async with get_session() as session:
+            for start in range(0, len(payloads), _POSTGRES_SAFE_BATCH_SIZE):
+                stmt = insert(AdCampaignDaily).values(payloads[start:start + _POSTGRES_SAFE_BATCH_SIZE])
+                await session.execute(stmt.on_conflict_do_update(
+                    constraint="uq_ad_campaign_daily_sheet_date_ad_nm",
+                    set_={key: getattr(stmt.excluded, key) for key in payloads[start]
+                          if key not in {"spreadsheet_id", "report_date", "advert_id", "nm_id", "telegram_id"}}))
+
     async def ensure_tables(self) -> None:
         await create_tables()
 

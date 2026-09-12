@@ -40,6 +40,7 @@ from loguru import logger
 
 from config import settings
 from services.wildberries.client import WBClient, WBRetryLaterError
+from services.wildberries import request_budget
 from services.wildberries.schemas import AdCampaignRow
 from utils.date_utils import fmt_date
 
@@ -48,6 +49,13 @@ _ADVERTS_BATCH   = 50   # max campaigns per /api/advert/v2/adverts request
 
 # All possible campaign statuses (pass all so we get CPM for any state)
 _ALL_STATUSES = "-1,4,7,8,9,11"
+
+
+class PartialAdsError(WBRetryLaterError):
+    def __init__(self, rows, retry_after_seconds):
+        super().__init__(method="GET", path="/adv/v3/fullstats", status=0,
+                         retry_after_seconds=retry_after_seconds, url="advertising partial result")
+        self.rows = rows
 
 
 class AdCampaignsService:
@@ -102,13 +110,14 @@ class AdCampaignsService:
                 fatal = [error for error in errors if not isinstance(error, WBRetryLaterError)]
                 if fatal:
                     raise fatal[0]
-                raise min(errors, key=lambda error: error.retry_after_seconds)
-            bid_type_map, nm_count_map, cpm_nm_map = details
-            rows = stats
+            bid_type_map, nm_count_map, cpm_nm_map = details if not isinstance(details, BaseException) else ({}, {}, {})
+            rows = stats.rows if isinstance(stats, PartialAdsError) else [] if isinstance(stats, BaseException) else stats
             for row in rows:
                 row.advert_type = bid_type_map.get(row.advert_id, "")
                 row.nm_count = nm_count_map.get(row.advert_id, 0)
                 row.cpm = cpm_nm_map.get((row.advert_id, row.nm_id), 0.0)
+            if errors:
+                raise PartialAdsError(rows, min(error.retry_after_seconds for error in errors))
 
         logger.info(f"AdCampaignsService: done — {len(rows)} rows")
         return rows
@@ -304,7 +313,17 @@ class AdCampaignsService:
         end_str       = fmt_date(date_to)
         total_batches = (len(advert_ids) + _FULLSTATS_BATCH - 1) // _FULLSTATS_BATCH
 
-        for batch_idx, i in enumerate(range(0, len(advert_ids), _FULLSTATS_BATCH)):
+        batches = []
+        for i in range(0, len(advert_ids), _FULLSTATS_BATCH):
+            params = {"ids": ",".join(str(a) for a in advert_ids[i:i + _FULLSTATS_BATCH]),
+                      "beginDate": begin_str, "endDate": end_str}
+            key = request_budget.page_key(self._api_key, settings.wb_advert_base_url,
+                                          "GET", self._FULLSTATS_PATH, params, None)
+            cached = await request_budget.read_page(key)
+            batches.append((float((cached or {}).get("retry_at") or 0), i))
+        # Untested/successful pages first; repeatedly uncertain pages cannot starve siblings.
+        waits = []
+        for batch_idx, (_, i) in enumerate(sorted(batches)):
             batch   = advert_ids[i : i + _FULLSTATS_BATCH]
             ids_str = ",".join(str(a) for a in batch)
 
@@ -322,7 +341,10 @@ class AdCampaignsService:
                         "endDate":   end_str,
                     },
                 )
-            except (WBRetryLaterError, PermissionError):
+            except WBRetryLaterError as exc:
+                waits.append(exc.retry_after_seconds)
+                continue
+            except PermissionError:
                 raise
             except Exception as exc:
                 raise RuntimeError(
@@ -430,4 +452,6 @@ class AdCampaignsService:
                             sum_price    = sum_price,
                         ))
 
+        if waits:
+            raise PartialAdsError(rows, min(waits))
         return rows

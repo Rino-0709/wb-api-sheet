@@ -194,7 +194,14 @@ class WBClient:
         cached = await request_budget.read_page(page) if replayable else None
         fullstats = path.rstrip("/") == "/adv/v3/fullstats"
         if fullstats and cached is not None and cached.get("data") is None:
-            await request_budget.discard_page(page)
+            import time
+            remaining = float(cached.get("retry_at") or 0) - time.time()
+            if remaining > 0:
+                raise WBRetryLaterError(method=method, path=path, status=200,
+                                        retry_after_seconds=remaining, url=url)
+            # Keep the marker for fair batch ordering until an actual retry is allowed.
+            if not cached.get("retry_at"):
+                await request_budget.discard_page(page)
             cached = None
         if cached is not None:
             return cached["data"]
@@ -214,6 +221,8 @@ class WBClient:
                                                 retry_after_seconds=wait, url=url)
                     await asyncio.sleep(wait)
             try:
+                if fullstats:
+                    await request_budget.discard_page(page)
                 nightly_window.check()
                 async with self._session.request(
                     method, url, params=params, json=json
@@ -287,6 +296,8 @@ class WBClient:
                     if "json" in content_type:
                         data = await resp.json()
                         if fullstats and data is None:
+                            import time
+                            await request_budget.mark_uncertain_page(page, time.time() + max(gap, 60))
                             logger.warning(
                                 "Advertising fullstats returned JSON null (HTTP {}); "
                                 "not cached, retry deferred without changing existing data",

@@ -216,6 +216,8 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
         )
         return
     date_from, date_to = _target_period()
+    if is_backfilling:
+        await _queue_initial_funnel_catchup(client_id, date_from, date_to)
     specs = _stream_specs()
 
     due_specs: list[_StreamSpec] = []
@@ -287,7 +289,7 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
             if updated and _progress_done(updated):
                 await clear_pages(scope)
                 state = dict(updated.checkpoint_json or {})
-                if (not is_backfilling and state.get("pending_target_date_to")
+                if ((not is_backfilling or spec.key == STREAM_FUNNEL) and state.get("pending_target_date_to")
                         and state["pending_target_date_to"] != state.get("target_date_to")):
                     pending_from = date.fromisoformat(state["pending_target_date_from"])
                     pending_to = date.fromisoformat(state["pending_target_date_to"])
@@ -435,12 +437,18 @@ async def prepare_client_background_streams(
     client_id: int,
     date_from: date,
     date_to: date,
+    stream_keys: set[str] | None = None,
 ) -> None:
     """Queue nightly background WB streams for the requested DB period."""
     for spec in _stream_specs():
+        if stream_keys is not None and spec.key not in stream_keys:
+            continue
         stream_from = date_to - timedelta(days=13) if spec.key == STREAM_FUNNEL else date_from
         progress = await _get_progress(client_id, spec.key)
         checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+        if spec.key == STREAM_FUNNEL and checkpoint.get("target_date_to"):
+            # Keep every missing day even after an outage longer than the rolling window.
+            stream_from = min(stream_from, date.fromisoformat(checkpoint["target_date_to"]) + timedelta(days=1))
         same_target = (
             (checkpoint.get("target_date_from") == stream_from.isoformat()
              or (spec.key == STREAM_FUNNEL
@@ -478,6 +486,14 @@ async def prepare_client_background_streams(
             cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
             checkpoint_json=next_checkpoint,
         )
+
+
+async def _queue_initial_funnel_catchup(client_id: int, start: date, end: date) -> None:
+    progress = await _get_progress(client_id, STREAM_FUNNEL)
+    checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+    if checkpoint.get("target_date_to") and checkpoint["target_date_to"] < end.isoformat():
+        await prepare_client_background_streams(client_id=client_id, date_from=start,
+                                               date_to=end, stream_keys={STREAM_FUNNEL})
 
 
 async def _load_client_state(cabinet_id: int) -> tuple[int, str, str] | None:
@@ -875,7 +891,7 @@ async def _process_ads(
             interval_seconds=spec.interval_seconds,
             error_text=str(exc),
         )
-        return False
+        return bool(getattr(exc, "rows", []))
 
     await _mark_done(client_id, stream_key)
     return True

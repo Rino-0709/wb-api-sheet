@@ -11,6 +11,7 @@ def setup(monkeypatch, cached, wait):
     monkeypatch.setattr(budget, 'read_page', AsyncMock(return_value=cached))
     monkeypatch.setattr(budget, 'discard_page', AsyncMock())
     monkeypatch.setattr(budget, 'save_page', AsyncMock())
+    monkeypatch.setattr(budget, 'mark_uncertain_page', AsyncMock())
     monkeypatch.setattr(budget, 'reserve', AsyncMock(return_value=wait))
     monkeypatch.setattr(budget, 'in_stream', lambda: True)
     client = module.WBClient('test', 'https://advert-api.wildberries.ru')

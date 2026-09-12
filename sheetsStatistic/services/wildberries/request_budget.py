@@ -142,3 +142,13 @@ async def discard_page(key: str) -> None:
         async with get_session() as session:
             await session.execute(delete(WBRequestPage).where(
                 WBRequestPage.scope == scope, WBRequestPage.key == key))
+
+
+async def mark_uncertain_page(key: str, retry_at: float) -> None:
+    scope = _SCOPE.get()
+    if scope is not None:
+        async with get_session() as session:
+            stmt = insert(WBRequestPage).values(scope=scope, key=key,
+                payload={"data": None, "retry_at": retry_at})
+            await session.execute(stmt.on_conflict_do_update(
+                index_elements=["scope", "key"], set_={"payload": stmt.excluded.payload}))
