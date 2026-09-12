@@ -868,6 +868,8 @@ def _extended_day_format_requests(sheet_id: int, *, row_count: int) -> list[dict
                 }
             }
         )
+    from services.sheets.number_formats import column_format_requests
+    requests.extend(column_format_requests(TITLE, sheet_id, row_count, MAX_COLS))
     return requests
 
 

@@ -968,8 +968,8 @@ def _number_format_requests(sheet_id: int, *, row_count: int) -> list[dict[str, 
         }
 
     integer_format = {"type": "NUMBER", "pattern": "0"}
-    money_format = {"type": "CURRENCY", "pattern": '#,##0" руб"'}
-    percent_format = {"type": "PERCENT", "pattern": "0%"}
+    money_format = {"type": "NUMBER", "pattern": '#,##0.00'}
+    percent_format = {"type": "PERCENT", "pattern": "0.00%"}
     qty_cols = [
         (8, 9),  # advice + monthly plan
         (DAILY_START_COL, DAILY_END_COL),
@@ -994,6 +994,8 @@ def _number_format_requests(sheet_id: int, *, row_count: int) -> list[dict[str, 
         requests.append(repeat_format(DATA_START_ROW, row_count, start_col, end_col, money_format))
     for start_col, end_col in percent_cols:
         requests.append(repeat_format(DATA_START_ROW, row_count, start_col, end_col, percent_format))
+    from services.sheets.number_formats import column_format_requests
+    requests.extend(column_format_requests(TITLE, sheet_id, row_count, MAX_COLS))
     return requests
 
 

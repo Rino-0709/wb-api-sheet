@@ -1227,6 +1227,8 @@ class RnpSkuBuilder:
                     "fields": "userEnteredFormat.numberFormat",
                 }
             })
+        from services.sheets.number_formats import metric_format_requests
+        requests.extend(metric_format_requests("РНП по SKU", sheet_id, last_col_idx + 1))
         await self._run_sync(
             lambda: self.svc.spreadsheets().batchUpdate(
                 spreadsheetId=sid,

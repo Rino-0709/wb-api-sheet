@@ -19,6 +19,7 @@ from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMe
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
 from services.sheets.cluster_label_layout import validate_label_layout
+from services.sheets.number_formats import metric_format_requests
 from services.sheets.cluster_ad_costs import (
     advertising_period_ratios,
     advertising_unit_costs, average_cost, advertising_totals, numeric_sum, SERVER_AD_KEYS, SERVER_DRR_KEYS, advertising_drr,
@@ -2749,7 +2750,9 @@ async def create_rnp_cluster_sheet(
             (row_by_key["buyout_pct"], row_by_key["buyout_pct"]),
             (row_by_key["marketing_pct"], row_by_key["marketing_pct"]),
             (row_by_key["roi_day"], detail_ranges["roi_day"][1]),
-            (237, 330),
+            (row_by_key["drr_orders"], row_by_key["drr_orders"]),
+            (row_by_key["drr_buyouts"], row_by_key["drr_buyouts"]),
+            (row_by_key["ad_ctr"], row_by_key["ad_ctr"]),
         ]
         percent_like_fmt = {
             "numberFormat": {"type": "NUMBER", "pattern": '0.00"%"'},
@@ -2790,6 +2793,7 @@ async def create_rnp_cluster_sheet(
                 }
             })
 
+        requests.extend(metric_format_requests("РНП по склейке", sheet_id, last_col_idx))
         if requests:
             await self._run_sync(
                 self._svc.spreadsheets().batchUpdate(

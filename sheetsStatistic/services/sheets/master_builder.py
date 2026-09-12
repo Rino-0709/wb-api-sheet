@@ -3825,6 +3825,9 @@ class MasterSheetBuilder:
                 })
 
 
+        from services.sheets.number_formats import metric_format_requests
+        requests.extend(metric_format_requests("РНП по кабинету", sheet_id, last_col_idx))
+
         # Borders across the whole used area
 
         thin = {"style": "SOLID", "width": 1, "color": _BORDER_CLR}

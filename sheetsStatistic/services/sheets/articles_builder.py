@@ -419,6 +419,8 @@ async def create_articles_sheet(builder: Any, sid: str, sheet_id: int) -> None:
     ]
     p_end_row = max(4 + len(article_rows), target_row_count)
     structural_requests.extend(_my_products_validation_requests(p_end_row))
+    from services.sheets.number_formats import column_format_requests
+    structural_requests.extend(column_format_requests(SHEET_TITLE, sheet_id, p_end_row, 16))
 
     if cluster_sheet_id is not None:
         structural_requests.append({
