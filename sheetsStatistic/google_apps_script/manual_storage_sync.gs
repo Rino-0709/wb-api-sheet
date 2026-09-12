@@ -1131,7 +1131,7 @@ function loadClusterNotes_() {
   }
 }
 
-function getSkuRefreshPeriod_() {
+function getSkuRefreshPeriod_(clampToAnalyticsBase) {
   const dateSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(DATE_SHEET);
   if (!dateSheet) return null;
 
@@ -1139,7 +1139,13 @@ function getSkuRefreshPeriod_() {
   const monthIndex = monthIndexFromName_(dateSheet.getRange('B3').getDisplayValue());
   if (!year || monthIndex < 0) return null;
 
-  const dateFrom = new Date(year, monthIndex, 1);
+  let dateFrom = new Date(year, monthIndex, 1);
+  if (clampToAnalyticsBase) {
+    const baseDate = normalizeDateValue_(dateSheet.getRange('B2').getValue());
+    if (baseDate && baseDate.getTime() > dateFrom.getTime()) {
+      dateFrom = baseDate;
+    }
+  }
   const dateTo = getYesterdayInScriptTimeZone_();
   if (!dateTo) return null;
 
@@ -1219,7 +1225,7 @@ function refreshClusterSheetFromApi_(forceFull) {
   const payload = {
     spreadsheet_id: SpreadsheetApp.getActiveSpreadsheet().getId(),
   };
-  const period = getSkuRefreshPeriod_();
+  const period = getSkuRefreshPeriod_(true);
   if (period) {
     payload.date_from = toDateKey_(period.dateFrom);
     payload.date_to = toDateKey_(period.dateTo);

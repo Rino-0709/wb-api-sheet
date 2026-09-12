@@ -96,3 +96,13 @@ order/buyout revenue * 100. Buyout DRR is now a ratio of cluster totals, not
 the old unweighted mean of member percentages. Zero spend remains zero;
 missing advertising data or nonpositive revenue with positive spend yields "-".
 Weekly and D-column aggregation retains the existing daily-average rules.
+
+## Selector period lower bound
+
+The Apps Script cluster refresh uses max(first day of the selected month,
+normalized Date!B2) as date_from. This prevents requesting days before analytics
+started. Blank/invalid B2 falls back to the selected month's first day; the
+existing end-date behavior is unchanged. SKU refresh does not enable this clamp.
+Install the updated manual_storage_sync.gs in the current workbook and template;
+deploying worker code alone does not update bound Apps Script projects.
+Test: node sheetsStatistic/tests/test_cluster_period_script.cjs from repo root.
