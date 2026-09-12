@@ -25,7 +25,7 @@ Implemented selector optimization:
 - Full/date refreshes, changed matrices or boundaries, changed headers, failed
   builds and cold starts require a matrix write. No WB request policy changes.
 - Shortening a period clears stale calculated cells to the right, from row 4
-  through row 1007. Rows 1-3 (notes) and physical columns are preserved. Previously
+  through the final layout row. Rows 1-3 (notes) and physical columns are preserved. Previously
   trailing weekday headers falsely triggered a layout change on every refresh.
 - Direct manual edits to generated formulas are not detected by this cache;
   a full rebuild restores them. Multiple worker processes each have a cold cache.
@@ -48,3 +48,22 @@ Remaining optimization candidates:
 3. Coalesce group edits and skip refreshes while no group is selected.
 
 This sample does not justify raising Google concurrency or request limits.
+
+## Compact CPO/CPS layout
+
+The builder now omits the original rows 583-612 and 614-643 (60 detail rows).
+CPO stays at 582; CPS moves from 613 to 583. Original rows 644 onward move up
+by 60; the blank OOS row is now 672, and the final row is 947.
+Grouping, summary exclusions and obsolete-row cleanup follow the new layout.
+
+Daily CPO is total numeric advertising spend divided by total numeric advertising
+orders. CPS divides that CPO by the cluster buyout percentage / 100. Missing
+data and zero denominators yield "-"; genuine zero spend remains zero.
+Weekly cells retain the previous average-of-daily-costs rule including zeros;
+the D-column period average retains the previous exclusion of zeros. These
+values are calculated on the server, not with spreadsheet formulas.
+
+Deployment requires the user to remove the physical detail rows from both the
+template and current workbook first (delete 614-643 before 583-612 when doing
+this sequentially). No automatic physical row deletion is performed by code.
+The measurements above are historical, before this 60-row reduction.

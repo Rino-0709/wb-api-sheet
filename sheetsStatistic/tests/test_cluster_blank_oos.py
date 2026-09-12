@@ -19,13 +19,17 @@ def test_oos_row_is_blank_without_shifting_layout_and_is_cleared():
     scope = {"Any": Any, "DATA_START_ROW": 6, "MAX_MEMBERS": 30}
     exec(compile(ast.Module(body=builder.body[start:end + 1], type_ignores=[]),
                  str(path), "exec"), scope)
-    row = scope["entries"][732 - 6]
+    row = scope["entries"][672 - 6]
     assert row["type"] == "blank" and row["label"] == ""
-    assert scope["entries"][733 - 6]["key"] == "moving_total"
-    assert scope["total_rows"] == 1007
+    assert scope["entries"][673 - 6]["key"] == "moving_total"
+    assert scope["entries"][582 - 6]["key"] == "cpo"
+    assert scope["entries"][583 - 6]["key"] == "cps"
+    assert "cpo" not in scope["detail_ranges"]
+    assert "cps" not in scope["detail_ranges"]
+    assert scope["total_rows"] == 947
     cleanup = next(n for n in builder.body if isinstance(n, ast.Assign)
                    and isinstance(n.targets[0], ast.Name)
                    and n.targets[0].id == "removed_cluster_rows")
     exec(compile(ast.Module(body=[cleanup], type_ignores=[]), str(path), "exec"), scope)
-    assert 732 in scope["removed_cluster_rows"]
+    assert 672 in scope["removed_cluster_rows"]
     assert "days_to_oos" not in source

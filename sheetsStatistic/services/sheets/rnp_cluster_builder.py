@@ -18,6 +18,7 @@ from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
+from services.sheets.cluster_ad_costs import advertising_unit_costs, average_cost
 
 
 def _rgb(r: int, g: int, b: int) -> dict[str, float]:
@@ -311,9 +312,9 @@ async def create_rnp_cluster_sheet(
 
     add_row("blank_before_cpo_2", "", row_type="blank")
 
-    add_detail_block("cpo", "CPO")
+    add_row("cpo", "CPO")
 
-    add_detail_block("cps", "CPS")
+    add_row("cps", "CPS")
 
     add_row("blank_before_buyouts_1", "", row_type="blank")
 
@@ -424,7 +425,7 @@ async def create_rnp_cluster_sheet(
     detail_ranges["profit_day"] = (start_row, end_row)
 
     # Keep the sheet tall enough for the reference row-group layout.
-    CLUSTER_TARGET_ROW_COUNT = 1007
+    CLUSTER_TARGET_ROW_COUNT = 947
     while DATA_START_ROW + len(entries) - 1 < CLUSTER_TARGET_ROW_COUNT:
 
         add_row(f"padding_{len(entries)}", "", row_type="blank")
@@ -737,24 +738,22 @@ async def create_rnp_cluster_sheet(
         (487, 517, 1, True),
         (518, 548, 1, True),
         (549, 580, 1, True),
-        (582, 612, 1, True),
-        (613, 643, 1, True),
-        (646, 708, 1, True),
-        (647, 677, 2, True),
-        (678, 708, 2, True),
-        (710, 731, 1, True),
-        (733, 735, 1, False),
-        (739, 801, 1, True),
-        (740, 770, 2, True),
-        (771, 801, 2, True),
-        (803, 865, 1, True),
-        (804, 834, 2, True),
-        (835, 865, 2, True),
-        (867, 929, 1, True),
-        (868, 898, 2, True),
-        (899, 929, 2, True),
-        (945, 975, 1, True),
-        (977, 1007, 1, True),
+        (586, 648, 1, True),
+        (587, 617, 2, True),
+        (618, 648, 2, True),
+        (650, 671, 1, True),
+        (673, 675, 1, False),
+        (679, 741, 1, True),
+        (680, 710, 2, True),
+        (711, 741, 2, True),
+        (743, 805, 1, True),
+        (744, 774, 2, True),
+        (775, 805, 2, True),
+        (807, 869, 1, True),
+        (808, 838, 2, True),
+        (839, 869, 2, True),
+        (885, 915, 1, True),
+        (917, 947, 1, True),
     ]
 
 
@@ -1131,6 +1130,8 @@ async def create_rnp_cluster_sheet(
         row_type = entry["type"]
         if row_type in ("blank", "empty", "section"):
             return ""
+        if key in {"cpo", "cps"}:
+            return ""  # Weekly numeric overrides are computed on the server.
 
         week_range = (
             f'{spec["start_col"]}{row_num}:{spec["end_col"]}{row_num}'
@@ -1422,33 +1423,8 @@ async def create_rnp_cluster_sheet(
 
                     formula = f'=IF(COUNT({col}{start_row}:{col}{end_row})>0;SUM({col}{start_row}:{col}{end_row});"-")'
 
-                elif key.startswith("cpo__detail_"):
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key[f'ad_spend__detail_{member_index}']}", f"{col}{row_by_key[f'ad_orders__detail_{member_index}']}")
-
-                elif key == "cpo":
-
-                    formula = "=" + _safe_div(f"{col}{row_by_key['ad_spend']}", f"{col}{row_by_key['ad_orders']}")
-
-                elif key.startswith("cps__detail_"):
-
-                    ad_spend_ref = f"{col}{row_by_key[f'ad_spend__detail_{member_index}']}"
-
-                    ad_orders_ref = f"{col}{row_by_key[f'ad_orders__detail_{member_index}']}"
-
-                    buyout_pct_ref = f"{col}{row_by_key['buyout_pct']}"
-
-                    formula = f'={_safe_div(ad_spend_ref, f"(N({ad_orders_ref})*N({buyout_pct_ref})/100)")}'
-
-                elif key == "cps":
-
-                    ad_spend_ref = f"{col}{row_by_key['ad_spend']}"
-
-                    ad_orders_ref = f"{col}{row_by_key['ad_orders']}"
-
-                    buyout_pct_ref = f"{col}{row_by_key['buyout_pct']}"
-
-                    formula = f'={_safe_div(ad_spend_ref, f"(N({ad_orders_ref})*N({buyout_pct_ref})/100)")}'
+                elif key in {"cpo", "cps"}:
+                    formula = ""  # Server-calculated values are applied below.
 
                 elif key == "buyout_pct":
 
@@ -1907,7 +1883,7 @@ async def create_rnp_cluster_sheet(
         }
         for row_num in sorted(section_rows)
     ]
-    removed_cluster_rows = sorted({732, 736, 737})
+    removed_cluster_rows = sorted({672, 676, 677})
     removed_cluster_row_clear_data: list[dict[str, Any]] = []
     if removed_cluster_rows:
         group_start = removed_cluster_rows[0]
@@ -1929,6 +1905,8 @@ async def create_rnp_cluster_sheet(
 
 
     summary_row_keys = (
+        "cpo",
+        "cps",
         "orders_qty",
         "artificial_qty",
         "organic_qty",
@@ -2573,6 +2551,12 @@ async def create_rnp_cluster_sheet(
         _set_detail_column("carts_qty", col_idx, carts_values)
         _set_detail_column("drr_orders_detail", col_idx, drr_orders_detail_values)
         _set_detail_column("drr_buyouts", col_idx, drr_buyouts_values)
+        cpo, cps = advertising_unit_costs(
+            ad_spend_values, ad_orders_values,
+            summary_matrix_by_key["buyout_pct"][0][col_idx],
+        )
+        _set_summary_value("cpo", col_idx, cpo if selected_members else "")
+        _set_summary_value("cps", col_idx, cps if selected_members else "")
         _set_detail_column("ad_spend", col_idx, ad_spend_values)
         _set_detail_column("ad_bid", col_idx, ad_bid_values)
         _set_detail_column("ad_views", col_idx, ad_views_values)
@@ -2969,7 +2953,7 @@ async def create_rnp_cluster_sheet(
         (364, 393),
         (456, 487),
         (488, 517),
-        (582, 613),
+        (582, 583),
     ):
         d_only_average_rows.update(range(start_row, end_row + 1))
     d_only_average_rows.update({
@@ -2992,14 +2976,14 @@ async def create_rnp_cluster_sheet(
     }
 
     c_suppressed_rows = {
-        *range(710, 732),
-        *range(733, 736),
-        *range(739, 741),
-        771,
-        *range(803, 805),
-        867,
-        868,
-        899,
+        *range(650, 672),
+        *range(673, 676),
+        *range(679, 681),
+        711,
+        *range(743, 745),
+        807,
+        808,
+        839,
     }
 
     d_average_only_rows = {
@@ -3114,6 +3098,14 @@ async def create_rnp_cluster_sheet(
         update_data: list[dict[str, Any]] = []
         for spec in week_specs:
             col_values = [[_cluster_week_formula(spec, row_num)] for row_num in range(DATA_START_ROW, total_rows + 1)]
+            for key in ("cpo", "cps"):
+                values = [summary_matrix_by_key[key][0][idx]
+                          for idx, day_spec in enumerate(column_specs)
+                          if day_spec["kind"] == "day"
+                          and spec["start_date"] <= day_spec["date"] <= spec["end_date"]]
+                col_values[row_by_key[key] - DATA_START_ROW] = [
+                    average_cost(values) if selected_members else ""
+                ]
             update_data.append({
                 "range": f"'РНП по склейке'!{spec['col']}{DATA_START_ROW}:{spec['col']}{total_rows}",
                 "values": col_values,
@@ -3155,6 +3147,15 @@ async def create_rnp_cluster_sheet(
             if row_num in c_suppressed_rows:
                 total_value = ""
                 one_order_value = _cluster_cd_avg_formula(row_num, exclude_zero=False)
+
+            if entries[row_num - DATA_START_ROW]["key"] in {"cpo", "cps"}:
+                key = entries[row_num - DATA_START_ROW]["key"]
+                total_value = ""
+                one_order_value = average_cost(
+                    [summary_matrix_by_key[key][0][idx]
+                     for idx, spec in enumerate(column_specs) if spec["kind"] == "day"],
+                    exclude_zero=True,
+                ) if selected_members else ""
 
             update_data.append({
                 "range": f"'РНП по склейке'!C{row_num}:D{row_num}",
