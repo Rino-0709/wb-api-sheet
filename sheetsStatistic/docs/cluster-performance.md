@@ -84,3 +84,15 @@ longer reference the removed advertising detail cells; member advertising
 spend comes from DB metrics. Sparkline visualizations are retained.
 
 Both the template and current workbooks must use this layout before deployment.
+
+## Compact DRR layout
+
+From the 706-row layout remove 238-299 and 301-330 (92 rows). This removes
+organic DRR and organic+artificial DRR, including their summary rows, and
+buyout DRR's member details. Order DRR stays at 237; buyout DRR moves to 238.
+Advertising metrics are 240-247, CPO/CPS 249-250, blank OOS 339, final row 614.
+Both DRR metrics are server values: total advertising spend divided by total
+order/buyout revenue * 100. Buyout DRR is now a ratio of cluster totals, not
+the old unweighted mean of member percentages. Zero spend remains zero;
+missing advertising data or nonpositive revenue with positive spend yields "-".
+Weekly and D-column aggregation retains the existing daily-average rules.

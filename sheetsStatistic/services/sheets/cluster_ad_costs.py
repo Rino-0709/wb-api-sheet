@@ -2,6 +2,15 @@
 
 SERVER_AD_KEYS = ("ad_spend", "ad_bid", "ad_views", "ad_clicks",
                   "ad_ctr", "ad_cpc", "ad_baskets", "ad_orders")
+SERVER_DRR_KEYS = ("drr_orders", "drr_buyouts")
+
+
+def advertising_drr(spend, revenue):
+    if not isinstance(spend, (int, float)):
+        return "-"
+    if spend == 0:
+        return 0
+    return spend / revenue * 100 if isinstance(revenue, (int, float)) and revenue > 0 else "-"
 
 
 def numeric_sum(values):

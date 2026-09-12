@@ -1,5 +1,18 @@
 from services.sheets.cluster_ad_costs import advertising_unit_costs, average_cost
 from services.sheets.cluster_ad_costs import advertising_totals
+from services.sheets.cluster_ad_costs import advertising_drr
+
+
+def test_common_drr_uses_total_revenue():
+    assert advertising_drr(100 + 900, 1000 + 19000) == 5
+    assert advertising_drr(1000, 5000) == 20
+
+
+def test_drr_preserves_missing_zero_and_empty_revenue():
+    assert advertising_drr("-", 100) == "-"
+    assert advertising_drr(0, 0) == 0
+    assert advertising_drr(10, 0) == "-"
+    assert advertising_drr(10, "-") == "-"
 
 
 def test_advertising_totals_and_ratios():
