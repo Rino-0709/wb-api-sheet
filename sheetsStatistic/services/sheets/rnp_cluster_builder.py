@@ -17,6 +17,7 @@ from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
+from services.sheets import cluster_formula_cache
 
 
 def _rgb(r: int, g: int, b: int) -> dict[str, float]:
@@ -54,6 +55,7 @@ async def create_rnp_cluster_sheet(
 
     """
 
+    previous_formula_signature = cluster_formula_cache.take(sid)
     MAX_MEMBERS = 30
 
     DATA_START_ROW = 6
@@ -1862,9 +1864,12 @@ async def create_rnp_cluster_sheet(
         build_profile.stage('write_matrix')
         if formula_matrix is None:
             return
-        # Fast refreshes must also rewrite the full formula grid. Otherwise
-        # former week/day columns can keep stale plain numbers or old
-        # formulas from the previous month layout.
+        if cluster_formula_cache.reusable(previous_formula_signature, formula_signature,
+                                          fast=fast_values_only, layout_changed=layout_changed):
+            build_profile.size(matrix_reused=1)
+            return
+        # A new period, changed formula, cold cache or force-full rebuild must
+        # replace former week/day cells, even when the column count is unchanged.
         chunk_rows = 500
         for chunk_start in range(0, n_formula_rows, chunk_rows):
             chunk_end = min(chunk_start + chunk_rows, n_formula_rows)
@@ -2782,6 +2787,21 @@ async def create_rnp_cluster_sheet(
             if spec["kind"] == "week"
         }
         requests: list[dict[str, Any]] = []
+        if existing_last_used_col_idx >= last_col_idx:
+            # Drop the previous period's trailing calculated cells, preserving
+            # user notes in rows 1-3 and the physical sheet columns.
+            requests.append({
+                "updateCells": {
+                    "range": {
+                        "sheetId": sheet_id,
+                        "startRowIndex": 3,
+                        "endRowIndex": CLUSTER_TARGET_ROW_COUNT,
+                        "startColumnIndex": last_col_idx,
+                        "endColumnIndex": existing_last_used_col_idx + 1,
+                    },
+                    "fields": "userEnteredValue",
+                }
+            })
         week_fill = _rgb(182, 215, 168)
         white_bg = {"backgroundColor": {"red": 1, "green": 1, "blue": 1}}
         week_bg = {"backgroundColor": week_fill}
@@ -3204,6 +3224,8 @@ async def create_rnp_cluster_sheet(
             })
         return update_data
 
+    formula_signature = cluster_formula_cache.signature(
+        sheet_id, first_col, last_col, DATA_START_ROW, formula_matrix)
     build_profile.stage('prepare_overrides')
     if fast_values_only:
         await _write_formula_matrix_in_chunks()
@@ -3232,6 +3254,7 @@ async def create_rnp_cluster_sheet(
         if layout_changed or not skip_formatting:
             build_profile.stage('formatting')
             await _apply_cluster_minimal_formatting()
+        cluster_formula_cache.remember(sid, formula_signature)
         logger.success(f"РНП по склейке: fast values ready ({n_days} date columns, {len(selected_members)} members)")
         return
 
@@ -3263,5 +3286,6 @@ async def create_rnp_cluster_sheet(
         )
     if not skip_formatting:
         await _apply_cluster_minimal_formatting()
+    cluster_formula_cache.remember(sid, formula_signature)
     logger.success(f"РНП по склейке: values ready ({n_days} date columns, {len(entries)} metric rows)")
     return
