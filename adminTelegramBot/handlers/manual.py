@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from html import escape
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -41,18 +42,31 @@ def _admin_name(message: Message) -> str:
     return user.full_name or user.username or str(user.id)
 
 
+def positive_id(value: str) -> int:
+    number = int(value)
+    if not 0 < number <= 2**63 - 1:
+        raise ValueError("ID out of range")
+    return number
+
+
 @router.message(Command("grant_free"))
 async def cmd_grant_free(message: Message) -> None:
     parts = _parts(message)
     if len(parts) < 2:
-        await message.answer("Использование: /grant_free <telegram_id> [days]")
+        await message.answer("Использование: /grant_free &lt;telegram_id&gt; [days]")
         return
-    telegram_id = int(parts[1])
-    days = int(parts[2]) if len(parts) > 2 else 30
+    try:
+        telegram_id = positive_id(parts[1])
+        days = int(parts[2]) if len(parts) > 2 else 30
+        if len(parts) > 3 or not 1 <= days <= 3650:
+            raise ValueError()
+    except ValueError:
+        await message.answer("Укажите положительный Telegram ID и срок от 1 до 3650 дней.")
+        return
     now = datetime.now(tz=timezone.utc)
 
     async with get_session() as session:
-        user = await session.get(User, telegram_id)
+        user = (await session.execute(select(User).where(User.telegram_id == telegram_id))).scalar_one_or_none()
         if user is None:
             user = User(id=telegram_id, telegram_id=telegram_id)
             session.add(user)
@@ -130,9 +144,15 @@ async def cmd_grant_free(message: Message) -> None:
 async def cmd_create_sheet(message: Message, backend_service: BackendService) -> None:
     parts = _parts(message)
     if len(parts) < 3:
-        await message.answer("Использование: /create_sheet <telegram_id> <wb_api_key>")
+        await message.answer("Использование: /create_sheet &lt;telegram_id&gt; &lt;wb_api_key&gt;")
         return
-    telegram_id = int(parts[1])
+    try:
+        telegram_id = positive_id(parts[1])
+        if len(parts) != 3:
+            raise ValueError()
+    except ValueError:
+        await message.answer("Укажите положительный Telegram ID и один WB API-ключ.")
+        return
     wb_api_key = parts[2].strip()
     encrypted = encrypt_key(wb_api_key)
     result = await backend_service.create_sheet(
@@ -152,9 +172,9 @@ async def cmd_create_sheet(message: Message, backend_service: BackendService) ->
             await create_admin_event(
                 session,
                 event_type=AdminEventType.CLIENT_ADDED,
-                title="Таблица создана через админ-бот",
+                title="Запрос создания таблицы принят",
                 message=(
-                    f"{_admin_name(message)} создал/обновил таблицу для {telegram_id}\n"
+                    f"{_admin_name(message)} запросил таблицу для {telegram_id}\n"
                     f"{result.sheet_url or ''}"
                 ),
                 client_id=client.id if client else None,
@@ -162,21 +182,28 @@ async def cmd_create_sheet(message: Message, backend_service: BackendService) ->
                 payload_json={"telegram_id": telegram_id, "sheet_url": result.sheet_url},
             )
         await message.answer(
-            f"Таблица создана/обновлена для {telegram_id}\n{result.sheet_url or ''}"
+            f"Запрос принят для {telegram_id}.\n{escape(result.sheet_url or result.message)}"
         )
     else:
-        await message.answer(f"Не удалось создать таблицу: {result.message}")
+        await message.answer(f"Не удалось создать таблицу: {escape(result.message)}")
 
 
 @router.message(Command("trigger"))
 async def cmd_trigger(message: Message, backend_service: BackendService) -> None:
     parts = _parts(message)
     if len(parts) < 2:
-        await message.answer("Использование: /trigger <telegram_id>")
+        await message.answer("Использование: /trigger &lt;telegram_id&gt; [client_id из /cabinets]")
         return
-    telegram_id = int(parts[1])
-    result = await backend_service.trigger_update(telegram_id=telegram_id)
+    try:
+        telegram_id = positive_id(parts[1])
+        client_id = positive_id(parts[2]) if len(parts) > 2 else None
+        if len(parts) > 3:
+            raise ValueError()
+    except ValueError:
+        await message.answer("Telegram ID и client_id должны быть положительными целыми числами.")
+        return
+    result = await backend_service.trigger_update(telegram_id=telegram_id, client_id=client_id)
     if result.success:
         await message.answer(f"Обновление принято для {telegram_id}")
     else:
-        await message.answer(f"Не удалось запустить обновление: {result.message}")
+        await message.answer(f"Не удалось запустить обновление: {escape(result.message)}")

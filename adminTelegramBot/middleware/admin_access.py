@@ -17,7 +17,7 @@ class AdminAccessMiddleware(BaseMiddleware):
     ) -> Any:
         user = data.get("event_from_user")
         if user is None:
-            return await handler(event, data)
+            return None
 
         username = (user.username or "").lower()
         allowed = username in settings.admin_usernames or user.id in settings.admin_ids

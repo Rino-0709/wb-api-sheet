@@ -8,17 +8,20 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from services.health_monitor import HealthMonitor
+from utils.messages import answer_html
 
 router = Router(name="health")
 
 
 @router.message(Command("health"))
 async def cmd_health(message: Message) -> None:
-    workers = await HealthMonitor.worker_summary()
     monitor = HealthMonitor()
-    core_statuses = await monitor.check_core_services()
-    statuses = await monitor.check_once()
-    await monitor.stop()
+    try:
+        core_statuses = await monitor.check_core_services()
+        statuses = await monitor.check_once()
+        workers = await monitor.worker_summary() if core_statuses[0].ok else []
+    finally:
+        await monitor.stop()
 
     lines = ["<b>Состояние сервисов</b>", ""]
     lines.append("<b>Основные сервисы</b>")
@@ -55,4 +58,4 @@ async def cmd_health(message: Message) -> None:
     if len(lines) == 2:
         lines.append("Пока нет данных для health-check.")
 
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))

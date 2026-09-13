@@ -18,7 +18,8 @@ from loguru import logger
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from database.models import AdminAlertSnooze
+from database.models import AdminAlertSnooze, AdminEventType
+from utils.messages import answer_html
 from database.session import get_session
 
 
@@ -43,6 +44,9 @@ async def cb_snooze(callback: CallbackQuery) -> None:
         await callback.answer("Битый callback")
         return
     _, event_type, minutes_str = data
+    if event_type not in {value.value for value in AdminEventType}:
+        await callback.answer("Неизвестный тип события")
+        return
     try:
         minutes = int(minutes_str)
     except ValueError:
@@ -108,7 +112,7 @@ async def cmd_snoozes(message: Message) -> None:
         lines.append(f"  • <code>{escape(row.event_type)}</code> — до {escape(until_str)} МСК")
     lines.append("")
     lines.append("Снять: <code>/unsnooze &lt;event_type&gt;</code>")
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))
 
 
 @router.message(Command("unsnooze"))
@@ -135,10 +139,10 @@ async def cmd_unsnooze(message: Message) -> None:
 @router.message(Command("summary"))
 async def cmd_summary(message: Message) -> None:
     """Запросить сводку прямо сейчас (без ожидания 09:00)."""
-    from services import send_daily_summary
+    from services.daily_summary import _build_summary_text
 
     bot = message.bot
     if bot is None:
         return
     await message.answer("⏳ Собираю сводку...")
-    await send_daily_summary(bot)
+    await answer_html(message, await _build_summary_text())

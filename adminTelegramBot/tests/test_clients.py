@@ -54,7 +54,7 @@ class ClientsTests(unittest.TestCase):
         self.assertIn('кабинетов: 0', message.answer.call_args.args[0])
 
     def test_cabinets_show_owner_and_preserve_status(self):
-        cabinet = SimpleNamespace(id=5, cabinet_name='Shop', telegram_id=123, spreadsheet_id='sheet')
+        cabinet = SimpleNamespace(id=5, client_id=7, cabinet_name='Shop', telegram_id=123, spreadsheet_id='sheet')
         message = self.invoke(cmd_cabinets, [1, 1, [(cabinet, self.user, ClientStatus.BACKFILLING)]])
         output = message.answer.call_args.args[0]
         self.assertIn('[backfilling]', output)

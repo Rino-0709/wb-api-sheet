@@ -10,8 +10,9 @@ from loguru import logger
 from sqlalchemy import select
 
 from config import settings
-from database.models import AdminAlertSnooze, AdminContact, AdminEvent
+from database.models import AdminAlertSnooze, AdminContact, AdminContactPlatform, AdminEvent
 from database.session import get_session
+from utils.messages import split_html
 
 
 def _format_event(event: AdminEvent) -> str:
@@ -81,6 +82,7 @@ class EventDispatcher:
             contacts = (
                 await session.execute(
                     select(AdminContact).where(
+                        AdminContact.platform == AdminContactPlatform.TELEGRAM,
                         AdminContact.is_active == True,
                         AdminContact.chat_id.is_not(None),
                     )
@@ -128,13 +130,14 @@ class EventDispatcher:
                 keyboard = _snooze_keyboard(event_type_str)
                 for contact in contacts:
                     try:
-                        await self._bot.send_message(
-                            chat_id=int(contact.chat_id),
-                            text=_format_event(event),
-                            parse_mode="HTML",
-                            disable_web_page_preview=True,
-                            reply_markup=keyboard,
-                        )
+                        for chunk in split_html(_format_event(event)):
+                            await self._bot.send_message(
+                                chat_id=int(contact.chat_id),
+                                text=chunk,
+                                parse_mode="HTML",
+                                disable_web_page_preview=True,
+                                reply_markup=keyboard,
+                            )
                         delivered = True
                     except Exception as exc:
                         errors.append(f"{contact.platform_username or contact.chat_id}: {exc}")

@@ -12,6 +12,7 @@ from sqlalchemy.orm import load_only
 
 from database.models import AdminEvent, ClientAccount, UserCabinet, User
 from database.session import get_session
+from utils.messages import answer_html
 
 router = Router(name="clients")
 
@@ -31,6 +32,10 @@ def account_rows_query():
 def account_name(user: User) -> str:
     return (" ".join(p for p in (user.first_name, user.last_name) if p).strip()
             or user.username or str(user.telegram_id))
+
+
+def csv_text(value: str) -> str:
+    return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) or value.startswith(('\t', '\r', '\n')) else value
 
 
 @router.message(Command("clients"))
@@ -92,6 +97,7 @@ async def cmd_cabinets(message: Message) -> None:
             f"\n• <b>{escape((cabinet.cabinet_name or str(cabinet.id))[:100])}</b> "
             f"[{escape(status.value) if status else 'неизвестно'}]\n"
             f"Владелец: {owner}, TG: <code>{cabinet.telegram_id}</code>\n"
+            f"client_id: <code>{cabinet.client_id or '-'}</code>\n"
             f"{escape(cabinet.spreadsheet_id) if cabinet.spreadsheet_id else 'без таблицы'}\n"
         )
     if total > len(rows):
@@ -127,7 +133,7 @@ async def cmd_events(message: Message) -> None:
             f"{escape(event.message)}\n"
             f"<code>{escape(event.source)}</code>\n"
         )
-    await message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+    await answer_html(message, "\n".join(lines), disable_web_page_preview=True)
 
 
 @router.message(Command("export_clients"))
@@ -157,8 +163,8 @@ async def cmd_export_clients(message: Message) -> None:
             [
                 user.id,
                 user.telegram_id,
-                user.username or "",
-                account_name(user),
+                csv_text(user.username or ""),
+                csv_text(account_name(user)),
                 user.is_blocked,
                 cabinet_count,
                 user.created_at.isoformat() if user.created_at else "",
@@ -173,13 +179,13 @@ async def cmd_export_clients(message: Message) -> None:
 async def cmd_find_user(message: Message) -> None:
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        await message.answer("Использование: /find_user <username>")
+        await message.answer("Использование: /find_user &lt;username&gt;")
         return
 
     raw_username = parts[1].strip()
     normalized_username = raw_username.lstrip("@").strip().lower()
     if not normalized_username:
-        await message.answer("Использование: /find_user <username>")
+        await message.answer("Использование: /find_user &lt;username&gt;")
         return
 
     async with get_session() as session:
@@ -224,4 +230,4 @@ async def cmd_find_user(message: Message) -> None:
             f"status={escape(client.status.value)}"
         )
 
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import aiohttp
+from loguru import logger
 from sqlalchemy import select, text
 
 from config import settings
@@ -53,7 +54,10 @@ class HealthMonitor:
 
     async def _run(self) -> None:
         while not self._stopped.is_set():
-            await self.check_and_emit()
+            try:
+                await self.check_and_emit()
+            except Exception:
+                logger.exception("Health check failed; will retry next cycle")
             await asyncio.sleep(settings.health_check_interval_seconds)
 
     async def check_once(self) -> list[HealthStatus]:
@@ -125,17 +129,24 @@ class HealthMonitor:
 
     async def check_and_emit(self) -> None:
         statuses = await self.check_once()
+        for item in (await self.check_worker_api(), await self.check_client_bot()):
+            statuses.append(HealthStatus(item.name, "core", item.ok, error=item.details))
 
         # Также проверяем БД и пушим алёрт при недоступности (DB_CONNECTION_LOST).
         db_status = await self.check_database()
         db_state_key = "__db__"
         previous_db = self._states.get(db_state_key)
-        self._states[db_state_key] = db_status.ok
+        if not db_status.ok:
+            self._states[db_state_key] = False
+            logger.error("Database unavailable; health monitor will retry")
+            return
+        next_states = dict(self._states)
+        next_states[db_state_key] = True
         async with get_session() as session:
             for item in statuses:
                 previous = self._states.get(item.name)
-                self._states[item.name] = item.ok
-                if previous is None or previous == item.ok:
+                next_states[item.name] = item.ok
+                if previous == item.ok or (previous is None and item.ok):
                     continue
                 event = AdminEvent(
                     event_type=(
@@ -163,7 +174,6 @@ class HealthMonitor:
                     },
                 )
                 session.add(event)
-
             # DB-status emit (separately, not bound to URL targets).
             if previous_db is not None and previous_db != db_status.ok:
                 event_type = (
@@ -184,6 +194,9 @@ class HealthMonitor:
                     payload_json={"ok": db_status.ok, "details": db_status.details},
                 )
                 session.add(event)
+
+        # Advance state only after the transaction commits, so failures retry.
+        self._states = next_states
 
     @staticmethod
     async def worker_summary() -> list[WorkerNode]:

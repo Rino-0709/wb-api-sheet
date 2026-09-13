@@ -30,6 +30,8 @@ from database.models import (
 )
 from database.session import get_session
 from services import BackendService
+from utils.messages import answer_html
+from handlers.manual import positive_id
 
 
 router = Router(name="jobs")
@@ -71,7 +73,7 @@ def _client_label(client: ClientAccount | None) -> str:
     if client is None:
         return "client=?"
     name = client.display_name or client.platform_username or client.platform_user_id
-    return f"@{escape(str(name))} (id={client.id})"
+    return f"{escape(str(name)[:100])} (client_id={client.id})"
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -145,7 +147,7 @@ async def cmd_jobs(message: Message) -> None:
         lines.append("")
         lines.append("Детали: <code>/job &lt;id&gt;</code>")
 
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -184,7 +186,7 @@ async def cmd_active(message: Message) -> None:
             f"{_status_icon(s)} #{j.id} {_client_label(j.client)} "
             f"({type_label}, {dur})"
         )
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -223,7 +225,7 @@ async def cmd_last_runs(message: Message) -> None:
             f"{_status_icon(s)} #{j.id} {_client_label(j.client)} "
             f"— {dur} (закончен {finished})"
         )
-    await message.answer("\n".join(lines), parse_mode="HTML")
+    await answer_html(message, "\n".join(lines))
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -238,7 +240,7 @@ async def cmd_job(message: Message) -> None:
         await message.answer("Использование: <code>/job &lt;id&gt;</code>", parse_mode="HTML")
         return
     try:
-        job_id = int(parts[1].strip())
+        job_id = positive_id(parts[1].strip())
     except ValueError:
         await message.answer("ID должен быть числом.")
         return
@@ -264,7 +266,7 @@ async def cmd_job(message: Message) -> None:
         f"Клиент: {_client_label(job.client)}",
         f"Тип: <code>{escape(job_type)}</code>",
         f"Статус: <b>{escape(s)}</b>",
-        f"Worker: <code>{job.worker_id or '—'}</code>",
+        f"Worker: <code>{escape(str(job.worker_id or '—'))}</code>",
         f"Создан: {_format_dt(job.created_at)} МСК",
         f"Старт: {_format_dt(job.started_at)} МСК",
         f"Финиш: {_format_dt(job.finished_at)} МСК",
@@ -293,15 +295,14 @@ async def cmd_job(message: Message) -> None:
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[[
                 InlineKeyboardButton(
-                    text="🔁 Retry",
+                    text="Запустить обновление кабинета",
                     callback_data=f"retry:{job.id}",
                 )
             ]]
         )
 
-    await message.answer(
+    await answer_html(message,
         "\n".join(lines),
-        parse_mode="HTML",
         reply_markup=keyboard,
     )
 
@@ -318,7 +319,7 @@ async def cb_retry(callback: CallbackQuery, backend_service: BackendService) -> 
         await callback.answer("Битый callback")
         return
     try:
-        job_id = int(parts[1])
+        job_id = positive_id(parts[1])
     except ValueError:
         await callback.answer("Битый callback")
         return
@@ -334,9 +335,24 @@ async def cb_retry(callback: CallbackQuery, backend_service: BackendService) -> 
     if job is None:
         await callback.answer("Job не найден")
         return
+    if job.status != SyncJobStatus.FAILED:
+        await callback.answer("Задача уже не в статусе failed. Обновите /job.")
+        return
+    if callback.message is None:
+        await callback.answer("Откройте /job заново.")
+        return
     client = job.client
     if client is None or not client.legacy_telegram_id:
         await callback.answer("У клиента нет telegram_id для retry")
+        return
+
+    async with get_session() as session:
+        active = (await session.execute(select(func.count()).select_from(ClientSyncJob).where(
+            ClientSyncJob.client_id == client.id,
+            ClientSyncJob.status.in_([SyncJobStatus.RUNNING, SyncJobStatus.QUEUED, SyncJobStatus.RATE_LIMITED]),
+        ))).scalar()
+    if active:
+        await callback.answer("У кабинета уже есть активная задача. Проверьте /active.")
         return
 
     await callback.answer("⏳ Отправляю запрос воркеру…")
@@ -346,4 +362,6 @@ async def cb_retry(callback: CallbackQuery, backend_service: BackendService) -> 
     else:
         msg = f"❌ Retry не удался: {escape(res.message)}"
     await callback.message.answer(msg, parse_mode="HTML")
+    if res.success:
+        await callback.message.edit_reply_markup(reply_markup=None)
     logger.info(f"retry triggered for job #{job.id} by user={callback.from_user.id}")

@@ -21,8 +21,9 @@ from aiogram import Bot
 from loguru import logger
 from sqlalchemy import func, select
 
-from database.models import AdminAlertSnooze, AdminContact, AdminEvent
+from database.models import AdminAlertSnooze, AdminContact, AdminContactPlatform, AdminEvent
 from database.session import get_session
+from utils.messages import split_html
 
 
 # По умолчанию шлём в 09:00 МСК.
@@ -95,7 +96,7 @@ async def _build_summary_text() -> str:
     )
 
     # Если совсем тихо: ноль событий И ноль ночных job.
-    if n_total == 0 and not nightly_jobs:
+    if n_total == 0 and not nightly_jobs and not active_snoozes:
         return (
             "✅ <b>Сутки прошли без алёртов</b>\n"
             f"<code>{escape(period_label)}</code>"
@@ -199,6 +200,7 @@ async def send_daily_summary(bot: Bot) -> None:
         contacts = (
             await session.execute(
                 select(AdminContact).where(
+                    AdminContact.platform == AdminContactPlatform.TELEGRAM,
                     AdminContact.is_active == True,
                     AdminContact.chat_id.is_not(None),
                 )
@@ -211,12 +213,13 @@ async def send_daily_summary(bot: Bot) -> None:
 
     for contact in contacts:
         try:
-            await bot.send_message(
-                chat_id=int(contact.chat_id),
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
+            for chunk in split_html(text):
+                await bot.send_message(
+                    chat_id=int(contact.chat_id),
+                    text=chunk,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
         except Exception as exc:
             logger.warning(
                 f"daily_summary send failed to {contact.chat_id}: {exc}"
@@ -276,7 +279,7 @@ async def _build_nightly_report_text() -> str:
         f"<code>{since.astimezone(_MSK).strftime('%d.%m %H:%M')} — "
         f"{now.astimezone(_MSK).strftime('%H:%M')} МСК</code>",
         "",
-        f"Всего клиентов: <b>{total}</b>",
+        f"Всего задач: <b>{total}</b>",
         f"  🟢 успех: <b>{completed}</b> ({pct_ok}%)",
     ]
     for st in ("failed", "running", "queued", "rate_limited", "canceled"):
@@ -329,6 +332,7 @@ async def send_nightly_report(bot: Bot) -> None:
         contacts = (
             await session.execute(
                 select(AdminContact).where(
+                    AdminContact.platform == AdminContactPlatform.TELEGRAM,
                     AdminContact.is_active == True,
                     AdminContact.chat_id.is_not(None),
                 )
@@ -337,12 +341,13 @@ async def send_nightly_report(bot: Bot) -> None:
 
     for contact in contacts:
         try:
-            await bot.send_message(
-                chat_id=int(contact.chat_id),
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
+            for chunk in split_html(text):
+                await bot.send_message(
+                    chat_id=int(contact.chat_id),
+                    text=chunk,
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
         except Exception as exc:
             logger.warning(
                 f"nightly_report send failed to {contact.chat_id}: {exc}"
