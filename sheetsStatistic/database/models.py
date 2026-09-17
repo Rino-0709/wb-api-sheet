@@ -189,6 +189,17 @@ class UserSheet(Base):
         return f"<UserSheet telegram_id={self.telegram_id} sheet={self.spreadsheet_id}>"
 
 
+class CabinetDailyDigest(Base):
+    __tablename__ = "cabinet_daily_digest"
+
+    cabinet_id: Mapped[int] = mapped_column(ForeignKey("user_sheets.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    last_report_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
 class UpdateLog(Base):
     """
     One row per scheduled update attempt per user.

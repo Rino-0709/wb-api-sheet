@@ -11,7 +11,7 @@ import subprocess
 from dotenv import set_key
 
 TABLES = {
-    "client": "users subscriptions payments delayed_notification worker_node client_account client_secret admin_contact admin_event client_spreadsheet client_subscription client_payment cabinet_notification".split(),
+    "client": "users subscriptions payments delayed_notification worker_node client_account client_secret admin_contact admin_event client_spreadsheet client_subscription client_payment cabinet_notification cabinet_daily_digest".split(),
     "admin": "users subscriptions worker_node client_account client_spreadsheet client_subscription client_payment admin_contact admin_event admin_alert_snooze client_sync_job".split(),
 }
 

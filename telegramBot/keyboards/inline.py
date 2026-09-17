@@ -68,6 +68,8 @@ def payment_kb(confirmation_url: str) -> InlineKeyboardMarkup:
 def sheet_kb(sheet_url: str, *, allow_change_key: bool = True, cabinet_id: int | None = None) -> InlineKeyboardMarkup:
     """Buttons to open the sheet and stay inside the inline menu flow."""
     builder = InlineKeyboardBuilder()
+    if cabinet_id:
+        builder.row(InlineKeyboardButton(text="Ежедневная сводка", callback_data=f"digest_settings:{cabinet_id}"))
     builder.row(
         InlineKeyboardButton(text="📊 Открыть мою аналитику", url=sheet_url),
     )

@@ -29,6 +29,7 @@ from config import settings
 from database.engine import create_tables
 from handlers.common import router as common_router
 from handlers.account import router as account_router
+from handlers.daily_digest import router as daily_digest_router
 from handlers.key_input import router as key_input_router
 from handlers.sheet import router as sheet_router
 from handlers.start import router as start_router
@@ -36,6 +37,7 @@ from handlers.support import router as support_router
 from middleware import LoggingMiddleware, RateLimitMiddleware, SubscriptionMiddleware
 from services.backend_service import BackendService
 from services.delayed_notifications import run_delayed_notifications_loop
+from services.daily_digest import run_daily_digest_loop
 
 if not settings.is_free_mode:
     from handlers.payment import activate_subscription_by_payment_id
@@ -63,6 +65,7 @@ if payment_router is not None:
 dp.include_router(key_input_router)
 dp.include_router(sheet_router)
 dp.include_router(account_router)
+dp.include_router(daily_digest_router)
 dp.include_router(support_router)
 dp.include_router(common_router)
 
@@ -75,6 +78,7 @@ dp.update.outer_middleware(SubscriptionMiddleware())
 # ── Shared service instances ──────────────────────────────────────────────────
 backend_service = BackendService()
 delayed_notifications_task: asyncio.Task | None = None
+daily_digest_task: asyncio.Task | None = None
 
 
 # ── YooKassa webhook handler ──────────────────────────────────────────────────
@@ -125,11 +129,13 @@ async def yookassa_webhook(request: web.Request) -> web.Response:
 
 async def on_startup(app: web.Application) -> None:  # noqa: ARG001
     global delayed_notifications_task
+    global daily_digest_task
 
     logger.info("Starting WB Statistic Bot…")
     await create_tables()
     await backend_service.start()
     delayed_notifications_task = asyncio.create_task(run_delayed_notifications_loop(bot))
+    daily_digest_task = asyncio.create_task(run_daily_digest_loop(bot))
     logger.info("Database tables ready. Backend service started.")
     if settings.is_free_mode:
         logger.info("Free RNP bot mode enabled: payments and subscriptions are disabled.")
@@ -150,8 +156,14 @@ async def on_startup(app: web.Application) -> None:  # noqa: ARG001
 
 async def on_shutdown(app: web.Application) -> None:  # noqa: ARG001
     global delayed_notifications_task
+    global daily_digest_task
 
     logger.info("Shutting down…")
+    if daily_digest_task is not None:
+        daily_digest_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await daily_digest_task
+        daily_digest_task = None
     if delayed_notifications_task is not None:
         delayed_notifications_task.cancel()
         with suppress(asyncio.CancelledError):

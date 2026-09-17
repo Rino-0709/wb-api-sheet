@@ -58,6 +58,15 @@ async def verify_admin_api_key(api_key: str = Security(_api_key_header)) -> str:
     return api_key
 
 
+async def verify_client_api_key(api_key: str = Security(_api_key_header)) -> str:
+    key = settings.client_bot_api_key.get_secret_value()
+    if not key and not settings.admin_bot_api_key.get_secret_value():
+        key = settings.api_key.get_secret_value()
+    if not key or not hmac.compare_digest(api_key.encode(), key.encode()):
+        raise HTTPException(status_code=403, detail="Invalid client API key")
+    return api_key
+
+
 def build_sheet_api_key(spreadsheet_id: str) -> str:
     """Build a stateless API token restricted to one spreadsheet."""
     normalized_id = str(spreadsheet_id or "").strip()

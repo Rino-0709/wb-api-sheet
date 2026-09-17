@@ -94,6 +94,7 @@ async def cb_cabinet(call: CallbackQuery, state: FSMContext):
         await call.message.answer(f"<b>{name}</b>{note}", reply_markup=sheet_kb(result.sheet_url, cabinet_id=cabinet_id), parse_mode="HTML")
     else:
         rows = [
+            [InlineKeyboardButton(text="Ежедневная сводка", callback_data=f"digest_settings:{cabinet_id}")],
             [InlineKeyboardButton(text="Сменить API-ключ", callback_data=f"cabinet_key:{cabinet_id}")],
             [InlineKeyboardButton(text="Мои кабинеты", callback_data="my_sheet")],
         ]

@@ -84,6 +84,14 @@ class BackendService:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
+    async def digest_request(self, path: str, *, method: str = "GET") -> dict:
+        await self.start()
+        async with self._session.request(
+            method, f"{self._base_url}/api/v1/daily-digest/{path}"
+        ) as response:
+            response.raise_for_status()
+            return await response.json()
+
     async def create_sheet(
         self,
         user_id: int,
