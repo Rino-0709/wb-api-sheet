@@ -30,11 +30,14 @@ class ServiceStatus:
 
 
 class HealthMonitor:
+    FAILURE_THRESHOLD = 3
+
     def __init__(self) -> None:
         self._session: aiohttp.ClientSession | None = None
         self._task: asyncio.Task | None = None
         self._stopped = asyncio.Event()
         self._states: dict[str, bool] = {}
+        self._failures: dict[str, int] = {}
 
     async def start(self) -> None:
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
@@ -77,7 +80,7 @@ class HealthMonitor:
                     )
             except Exception as exc:
                 statuses.append(
-                    HealthStatus(name=name, url=url, ok=False, error=str(exc))
+                    HealthStatus(name=name, url=url, ok=False, error=f"{type(exc).__name__}: {exc}".rstrip(': '))
                 )
         return statuses
 
@@ -107,7 +110,7 @@ class HealthMonitor:
                 details = str(resp.status) if not text_body else f"{resp.status}: {text_body}"
                 return ServiceStatus("Worker API", resp.status < 400, details)
         except Exception as exc:
-            return ServiceStatus("Worker API", False, str(exc))
+            return ServiceStatus("Worker API", False, f"{type(exc).__name__}: {exc}".rstrip(': '))
 
     async def check_client_bot(self) -> ServiceStatus:
         service_name = "wb-telegram-bot.service"
@@ -128,9 +131,14 @@ class HealthMonitor:
             return ServiceStatus("Клиентский бот", False, str(exc))
 
     async def check_and_emit(self) -> None:
-        statuses = await self.check_once()
+        statuses = list(await self.check_once())
         for item in (await self.check_worker_api(), await self.check_client_bot()):
             statuses.append(HealthStatus(item.name, "core", item.ok, error=item.details))
+
+        # Count observations independently of whether the event transaction succeeds.
+        for item in statuses:
+            self._failures[item.name] = (0 if item.ok else min(
+                self._failures.get(item.name, 0) + 1, self.FAILURE_THRESHOLD))
 
         # Также проверяем БД и пушим алёрт при недоступности (DB_CONNECTION_LOST).
         db_status = await self.check_database()
@@ -145,6 +153,8 @@ class HealthMonitor:
         async with get_session() as session:
             for item in statuses:
                 previous = self._states.get(item.name)
+                if not item.ok and self._failures[item.name] < self.FAILURE_THRESHOLD:
+                    continue
                 next_states[item.name] = item.ok
                 if previous == item.ok or (previous is None and item.ok):
                     continue

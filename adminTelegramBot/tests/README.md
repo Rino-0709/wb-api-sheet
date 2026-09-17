@@ -33,3 +33,7 @@ the worker may have accepted the original request.
 During a DB outage the monitor logs locally and retries rather than attempting
 to store an alert in the unavailable database. Recovery emits a DB recovery event.
 Immediate DB-outage alerts require the independent infrastructure monitoring.
+
+Service-down alerts require three consecutive failed checks per monitored name.
+A successful check resets the counter; recovery is reported only after a confirmed
+down event. Counters reset when the bot restarts. HTTP errors include their type.

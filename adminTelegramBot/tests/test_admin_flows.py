@@ -12,7 +12,7 @@ from handlers import manual, jobs, snooze, health, start
 from handlers.clients import csv_text
 from middleware.admin_access import AdminAccessMiddleware
 from services.backend_service import BackendService
-from services.health_monitor import HealthMonitor, ServiceStatus
+from services.health_monitor import HealthMonitor, ServiceStatus, HealthStatus
 from database.models import SyncJobStatus
 from utils.messages import split_html, answer_html
 
@@ -45,6 +45,61 @@ class HTMLCheck(HTMLParser):
 
 
 class AdminFlows(unittest.IsolatedAsyncioTestCase):
+    async def test_monitor_three_failures_reset_and_recovery(self):
+        monitor = HealthMonitor()
+        monitor.check_once = AsyncMock(return_value=[HealthStatus('target', 'url', False)])
+        monitor.check_worker_api = AsyncMock(return_value=ServiceStatus('worker', True, 'ok'))
+        monitor.check_client_bot = AsyncMock(return_value=ServiceStatus('bot', True, 'ok'))
+        monitor.check_database = AsyncMock(return_value=ServiceStatus('db', True, 'ok'))
+        context, db = connection()
+        with patch('services.health_monitor.get_session', context):
+            for ok in [False, False, True, False, False]:
+                monitor.check_once.return_value = [HealthStatus('target', 'url', ok)]
+                await monitor.check_and_emit()
+                db.add.assert_not_called()
+            await monitor.check_and_emit()
+            self.assertEqual(db.add.call_count, 1)
+            self.assertFalse(monitor._states['target'])
+            await monitor.check_and_emit()
+            self.assertEqual(db.add.call_count, 1)
+            monitor.check_once.return_value = [HealthStatus('target', 'url', True)]
+            await monitor.check_and_emit()
+            self.assertEqual(db.add.call_count, 2)
+            self.assertTrue(monitor._states['target'])
+            self.assertEqual(monitor._failures['target'], 0)
+
+    async def test_monitor_failed_commit_retries_confirmed_failure(self):
+        monitor = HealthMonitor()
+        monitor.check_once = AsyncMock(return_value=[])
+        monitor.check_worker_api = AsyncMock(return_value=ServiceStatus('worker', False, 'timeout'))
+        monitor.check_client_bot = AsyncMock(return_value=ServiceStatus('bot', True, 'ok'))
+        monitor.check_database = AsyncMock(return_value=ServiceStatus('db', True, 'ok'))
+        context, db = connection()
+        with patch('services.health_monitor.get_session', context):
+            await monitor.check_and_emit()
+            await monitor.check_and_emit()
+        @asynccontextmanager
+        async def failed_commit():
+            yield db
+            raise RuntimeError('commit failed')
+        with patch('services.health_monitor.get_session', failed_commit):
+            with self.assertRaises(RuntimeError):
+                await monitor.check_and_emit()
+        self.assertNotIn('worker', monitor._states)
+        db.add.reset_mock()
+        with patch('services.health_monitor.get_session', context):
+            await monitor.check_and_emit()
+        db.add.assert_called_once()
+        self.assertFalse(monitor._states['worker'])
+
+    async def test_monitor_timeout_has_error_type(self):
+        monitor = HealthMonitor()
+        monitor._session = NS(get=Mock(side_effect=asyncio.TimeoutError()))
+        with patch('services.health_monitor.settings', NS(monitor_targets={'worker': 'url'}, backend_url='url')):
+            status = (await monitor.check_once())[0]
+            self.assertEqual(status.error, 'TimeoutError')
+            self.assertEqual((await monitor.check_worker_api()).details, 'TimeoutError')
+
     async def test_split_html_preserves_nested_markup_entities_and_keyboard(self):
         raw = '<>& " test\n' * 2500
         text = '<b>Header</b><pre>' + escape(raw) + '</pre>'
