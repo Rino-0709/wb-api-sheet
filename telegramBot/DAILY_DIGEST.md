@@ -5,8 +5,8 @@
   time for many cabinets; 10:00 is the start, not an exact simultaneous deadline.
   On first deployment existing cabinets start at the next 10:00, not immediately.
 - Reports yesterday using cached `funnel_daily`, never extra WB/Sheets requests.
-- Shows orders/count/value, buyouts/count/value, weighted cart-to-order conversion.
-  WB may revise funnel buyouts later; these are not cash receipts for yesterday.
+- Shows orders/count/value and weighted cart-to-order conversion, without buyouts
+  or a disclaimer footer. The attention section is omitted when there are no alerts.
 - Up to three SKU alerts versus seven complete preceding days per SKU:
   conversion down >=25% relatively and >=2 percentage points, with >=20 carts
   yesterday, >=140 carts and >=14 orders in the baseline; otherwise orders down

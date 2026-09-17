@@ -33,7 +33,24 @@ def test_html_and_conversion_signal():
 
 
 def test_partial_history_no_signal():
-    assert 'Проверьте' not in render_digest('Shop', DAY, rows()[:-1])
+    message = render_digest('Shop', DAY, rows()[:-1])
+    assert 'Проверьте' not in message
+    assert 'Обратите внимание на:' not in message
+
+
+def test_stable_metrics_hide_empty_attention_section():
+    message = render_digest('Shop', DAY, rows(orders=20, previous_orders=20))
+    assert 'Обратите внимание на:' not in message
+
+
+def test_compact_report_without_buyouts_or_disclaimer():
+    message = render_digest('Shop', DAY, rows())
+    assert 'Заказы:' in message
+    assert 'Конверсия' in message
+    assert 'Обратите внимание на:' in message
+    assert 'Выкупы' not in message
+    assert 'Данные предварительные' not in message
+    assert 'Сравнение не учитывает сезонность' not in message
 
 
 def test_small_samples_no_signal():

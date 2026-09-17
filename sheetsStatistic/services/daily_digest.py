@@ -27,7 +27,6 @@ def render_digest(name: str, day: date, rows: list[dict]) -> str:
     carts = total(current, 'cart_count')
     lines = [title,
              f'Заказы: <b>{number(orders)} шт.</b> на {number(total(current, "order_sum"))} ₽',
-             f'Выкупы: {number(total(current, "buyout_count"))} шт. на {number(total(current, "buyout_sum"))} ₽',
              f'Конверсия корзина → заказ: {orders / carts * 100:.1f}%' if carts else 'Конверсия корзина → заказ: нет данных о корзинах']
     history = defaultdict(list)
     for row in rows:
@@ -62,7 +61,4 @@ def render_digest(name: str, day: date, rows: list[dict]) -> str:
     if alerts:
         lines += ['\n<b>Обратите внимание на:</b>']
         lines += [item[2] for item in sorted(alerts, key=lambda a: (-a[0], a[1]))[:3]]
-    else:
-        lines.append('\n<b>Обратите внимание на:</b> подтверждённых сигналов по заданным порогам нет либо недостаточно истории.')
-    lines.append('\nДанные предварительные: WB может дополнить их. Выкупы по данным воронки могут уточняться позднее. Сравнение не учитывает сезонность; рекомендации не устанавливают причину падения.')
     return '\n'.join(lines)
