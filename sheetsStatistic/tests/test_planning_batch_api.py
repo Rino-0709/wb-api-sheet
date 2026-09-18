@@ -4,6 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import os
 import uuid
+import re
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -42,6 +44,17 @@ def test_maximum_valid_batch():
     items = [{"entity_key": str(i), "field_key": field, "value": 0}
              for i in range(50) for field in sorted(api.PLANNING_FIELDS)]
     assert len(api.PlanningBatchRequest(**payload(items=items)).items) == 1800
+
+
+def test_https_allowlist_exposes_batch_but_not_admin_or_bot_routes():
+    config = (Path(__file__).resolve().parents[2] / 'deployment/worker/sheets-api.nginx.conf').read_text()
+    pattern = re.search(r'location ~ (\S+) \{', config).group(1)
+    assert re.fullmatch(pattern, '/sheets-api/api/v1/sheets/manual-inputs/save-planning-batch')
+    for path in ('/sheets-api/api/v1/admin/clients', '/sheets-api/api/v1/sheets/create',
+                 '/sheets-api/api/v1/sheets/manual-inputs/save-planning-batch/extra'):
+        assert not re.fullmatch(pattern, path)
+    assert 'limit_except POST { deny all; }' in config
+    assert 'client_max_body_size 256k;' in config
 
 
 @pytest.mark.asyncio
