@@ -1362,15 +1362,22 @@ Inclusive arbitrary date range within AnalyticsQuery limits, including partial a
 
 #### `POST /api/web/v1/organizations/{org_id}/cabinets/{cabinet_id}/unit-economics/calculate`
 
-Calculate before-tax scenario.
+Calculate warehouse-based unit economics.
 
 - Право: `costs.read`. Авторизация: `[{"Session": [], "CsrfCookie": [], "CsrfHeader": []}]`.
 - Тело: `UnitInput`. Ответ: `200`, `data: UnitResult`.
-- Ошибки HTTP: `400`, `401`, `403`, `404`, `405`, `413`, `415`, `422`, `429`, `500`, `503`.
+- Ошибки HTTP: `400`, `401`, `403`, `404`, `405`, `409`, `413`, `415`, `422`, `429`, `500`, `503`.
 - `path.org_id!`: `{"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}`.
 - `path.cabinet_id!`: `{"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}`.
 
-Calculate before-tax scenario
+Логистика, хранение, приёмка и комиссия рассчитываются сервером по тарифным
+снимкам, габаритам, складам/долям, категории, дате и схеме. 409 DATA_INCOMPLETE
+при отсутствии пригодного тарифа; 422 VALIDATION_ERROR при неверных долях,
+габаритах, категории или выкупе. Возвращаются детали тарифов и все расходы.
+Методика и ограничения: [карта переноса](../WEBSITE_METRIC_PARITY.md).
+Пример полного запроса находится в OpenAPI requestBody этого маршрута.
+
+
 
 #### `GET /api/web/v1/organizations/{org_id}/cabinets/{cabinet_id}/unit-economics/scenarios`
 
@@ -3082,7 +3089,7 @@ Defaults: granularity=day, group_by=none, active_only=false, limit=50. Date rang
 | --- | --- | --- |
 | `code` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
 | `value` | да | `{"anyOf": [{"type": "string", "description": "Exact decimal, dot separator, no exponent. Percentages are ratios (0.15 = 15%).", "pattern": "^-?(0&#124;[1-9][0-9]*)(\\.[0-9]{1,6})?$"}, {"type": "null"}]}` |
-| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score"]}` |
+| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score", "liters"]}` |
 | `status` | да | `{"type": "string", "enum": ["ok", "partial", "missing", "undefined", "restricted"]}` |
 | `comparison_value` | да | `{"anyOf": [{"type": "string", "description": "Exact decimal, dot separator, no exponent. Percentages are ratios (0.15 = 15%).", "pattern": "^-?(0&#124;[1-9][0-9]*)(\\.[0-9]{1,6})?$"}, {"type": "null"}]}` |
 | `delta` | да | `{"anyOf": [{"type": "string", "description": "Exact decimal, dot separator, no exponent. Percentages are ratios (0.15 = 15%).", "pattern": "^-?(0&#124;[1-9][0-9]*)(\\.[0-9]{1,6})?$"}, {"type": "null"}]}` |
@@ -3118,7 +3125,7 @@ Defaults: granularity=day, group_by=none, active_only=false, limit=50. Date rang
 | --- | --- | --- |
 | `code` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
 | `name` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
-| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score"]}` |
+| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score", "liters"]}` |
 | `formula` | да | `{"type": "string", "maxLength": 2000}` |
 | `aggregation` | да | `{"type": "string", "enum": ["sum", "last", "ratio_of_sums", "weighted", "custom"]}` |
 | `required_datasets` | да | `{"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 100}, "minItems": 0, "maxItems": 20}` |
@@ -3138,7 +3145,7 @@ Defaults: granularity=day, group_by=none, active_only=false, limit=50. Date rang
 | `date_from` | да | `{"type": "string", "format": "date"}` |
 | `date_to` | да | `{"type": "string", "format": "date"}` |
 | `value` | да | `{"anyOf": [{"type": "string", "description": "Exact decimal, dot separator, no exponent. Percentages are ratios (0.15 = 15%).", "pattern": "^-?(0&#124;[1-9][0-9]*)(\\.[0-9]{1,6})?$"}, {"type": "null"}]}` |
-| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score"]}` |
+| `unit` | да | `{"type": "string", "enum": ["rub", "count", "ratio", "days", "score", "liters"]}` |
 | `formula` | да | `{"type": "string", "maxLength": 2000}` |
 | `source_datasets` | да | `{"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 100}, "minItems": 0, "maxItems": 20}` |
 | `source_record_ids` | да | `{"type": "array", "items": {"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}, "minItems": 0, "maxItems": 100}` |
@@ -3458,7 +3465,7 @@ Nonzero signed quantity: receipt positive; shipment/writeoff negative; adjustmen
 | --- | --- | --- |
 | `month` | да | `{"type": "string", "pattern": "^20[0-9]{2}-(0[1-9]&#124;1[0-2])$"}` |
 | `name` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
-| `scenario` | да | `{"type": "string", "enum": ["base", "cautious", "growth"]}` |
+| `scenario` | да | `{"type": "string", "enum": ["base"], "description": "Compatibility field only. No scenario chooser or bulk scenario action in planning."}` |
 | `copy_from_plan_id` | нет | `{"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}` |
 
 ### Plan
@@ -3471,7 +3478,7 @@ Nonzero signed quantity: receipt positive; shipment/writeoff negative; adjustmen
 | `version` | да | `{"type": "integer", "minimum": 1}` |
 | `month` | да | `{"type": "string", "pattern": "^20[0-9]{2}-(0[1-9]&#124;1[0-2])$"}` |
 | `name` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
-| `scenario` | да | `{"type": "string", "enum": ["base", "cautious", "growth"]}` |
+| `scenario` | да | `{"type": "string", "enum": ["base"], "description": "Compatibility field only; versions are drafts and publications, not alternative scenarios."}` |
 | `status` | да | `{"type": "string", "enum": ["draft", "published", "superseded"]}` |
 | `published_at` | да | `{"anyOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]}` |
 
@@ -3542,22 +3549,56 @@ Null/null only if month has no published plan. Conflict if publication changed.
 | `warnings` | да | `{"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 100}, "minItems": 0, "maxItems": 30}` |
 | `month_quantity` | да | `{"type": "integer", "minimum": 0}` |
 
+### UnitWarehouseAllocation
+
+Элемент `UnitInput.warehouses`: `warehouse_id` (обязательный ID доступного склада),
+`share` (обязательное JSON-число >0 и <=1). От 1 до 6 уникальных складов, сумма
+долей =1 с допуском 1e-6; проверка суммы серверная, не только JSON Schema.
+
+### UnitTariffBreakdown
+
+Элемент `UnitResult.tariff_breakdown`, от 1 до 6 записей. Все поля обязательны:
+`warehouse_id`, `snapshot_id`, `tariff_date` (YYYY-MM-DD), `fetched_at` (date-time),
+`share` (>0…1), `forward_per_attempt`, `return_per_attempt`, `storage_per_day`,
+`acceptance_per_unit` (неотрицательные деньги в RUB decimal-строках до 6 дробных знаков; UnitRate),
+`acceptance_coefficient` (число >=0), `commission_ratio` (число 0…1),
+`coefficients_included` (boolean), `source` (`wb_tariffs` или `demo`).
+Ставки до взвешивания долями. Снимок хранит также исходные базы, предмет и схему.
+Production не заменяет ошибку источника фиктивным снимком `demo`.
+
+### UnitRate
+
+Неотрицательная десятичная строка RUB без экспоненты, до 6 дробных знаков.
+Пример: `"0.125"`. Округлять денежный итог, не промежуточную дневную ставку.
+
 ### UnitInput
 
-Draft operational scenario, before tax and organization overhead; no writes to WB.
+Proposed template-compatible estimate, not tax accounting. sale_price must be positive. Category must uniquely resolve to a WB subject available in this cabinet. Unique warehouses, positive shares summing to 1 within 1e-6, same cabinet scope. Logistics, storage, acceptance and commission are calculated server-side from immutable tariff snapshots, never supplied as costs by the client. Missing/stale/inapplicable tariffs return 409 DATA_INCOMPLETE, not zeros. See ../WEBSITE_METRIC_PARITY.md for formulas, limitations and release approval requirements.
 
 | Поле | Обязательное | Тип и ограничения |
 | --- | --- | --- |
 | `product_id` | да | `{"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}` |
 | `sale_price` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
 | `unit_cost` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
-| `commission_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
+| `category` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
+| `mode` | да | `{"type": "string", "enum": ["FBO", "FBS"]}` |
+| `tariff_date` | да | `{"type": "string", "format": "date"}` |
+| `delivery_to_wb` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
+| `packaging` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
+| `width_cm` | да | `{"type": "number", "exclusiveMinimum": 0, "maximum": 1000}` |
+| `length_cm` | да | `{"type": "number", "exclusiveMinimum": 0, "maximum": 1000}` |
+| `height_cm` | да | `{"type": "number", "exclusiveMinimum": 0, "maximum": 1000}` |
+| `warehouses` | да | `{"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "#/components/schemas/UnitWarehouseAllocation"}}` |
+| `logistics_index` | да | `{"type": "number", "exclusiveMinimum": 0, "maximum": 100}` |
+| `irp_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
+| `storage_days` | да | `{"type": "integer", "minimum": 0, "maximum": 3650}` |
 | `acquiring_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
 | `buyout_ratio` | да | `{"type": "number", "exclusiveMinimum": 0, "maximum": 1}` |
-| `forward_logistics` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
-| `return_logistics` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
-| `ads_per_order` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
-| `other_per_buyout` | да | `{"type": "string", "description": "Nonnegative RUB amount with two fractional digits.", "pattern": "^(0&#124;[1-9][0-9]*)\\.[0-9]{2}$"}` |
+| `spp_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
+| `drr_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
+| `tax_ratio` | да | `{"type": "number", "minimum": 0, "maximum": 1}` |
+| `quantity` | да | `{"type": "integer", "minimum": 1, "maximum": 10000000}` |
+| `formula_version` | да | `{"type": "string", "enum": ["template_unit_v1"]}` |
 
 ### UnitResult
 
@@ -3566,7 +3607,8 @@ Draft operational scenario, before tax and organization overhead; no writes to W
 | Поле | Обязательное | Тип и ограничения |
 | --- | --- | --- |
 | `inputs` | да | `{"$ref": "#/components/schemas/UnitInput"}` |
-| `metrics` | да | `{"type": "array", "items": {"$ref": "#/components/schemas/Metric"}, "minItems": 0, "maxItems": 15}` |
+| `metrics` | да | `{"type": "array", "items": {"$ref": "#/components/schemas/Metric"}, "minItems": 0, "maxItems": 40}` |
+| `tariff_breakdown` | да | `{"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "#/components/schemas/UnitTariffBreakdown"}}` |
 | `formula_version` | да | `{"type": "string", "minLength": 1, "maxLength": 100}` |
 | `warnings` | да | `{"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 100}, "minItems": 0, "maxItems": 20}` |
 | `meta` | да | `{"$ref": "#/components/schemas/ReportMeta"}` |

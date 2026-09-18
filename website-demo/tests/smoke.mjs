@@ -207,6 +207,49 @@ try {
   await page.locator('#unit-form [name="price"]').fill('9000');
   await page.locator('#unit-form button[type="submit"]').click();
   assert.notEqual(await page.locator('#unit-result').textContent(), before);
+  assert.equal(await page.locator('[name="logistics"]').count(), 0);
+  const resultText = () => page.locator('#unit-result').textContent();
+  const expensive = await resultText();
+  await page.selectOption('#unit-form [name="warehouse0"]', 'kazan');
+  assert.notEqual(await resultText(), expensive);
+  const smallBox = await resultText();
+  await page.locator('#unit-form [name="height"]').fill('20');
+  await page.locator('#unit-form [name="height"]').press('Tab');
+  assert.notEqual(await resultText(), smallBox);
+  await page.locator('#unit-form [name="share0"]').fill('50');
+  await page.locator('#unit-form [name="share0"]').press('Tab');
+  assert.ok((await resultText()).includes('Расчёт недоступен'));
+  await page.selectOption('#unit-form [name="warehouse1"]', 'elektrostal');
+  await page.locator('#unit-form [name="share1"]').fill('50');
+  await page.locator('#unit-form [name="share1"]').press('Tab');
+  assert.ok((await resultText()).includes('Платная приёмка'));
+  assert.equal(await page.locator('#unit-form .form-error').textContent(), '');
+  await page.locator('#unit-form [name="tariffDate"]').fill('2026-09-19');
+  await page.locator('#unit-form [name="tariffDate"]').press('Tab');
+  assert.ok((await resultText()).includes('Расчёт недоступен'));
+  await page.locator('#unit-form [name="tariffDate"]').fill('2026-09-18');
+  await page.locator('#unit-form [name="tariffDate"]').press('Tab');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: 'artifacts/unit.png', fullPage: true });
+  await go('analytics/products?cabinet=nord');
+  for (const label of [
+    'СПП',
+    'Выкуп',
+    'Заморожено в себестоимости',
+    'Заморожено в прибыли',
+    'Эквайринг',
+    'Платное хранение',
+  ])
+    assert.ok((await page.locator('#view').textContent()).includes(label), label);
+  await page.locator('[data-action="product"][data-id="p1"]').first().click();
+  await page.locator('[data-action="drawer-tab"][data-value="Все метрики"]').click();
+  await page.locator('dialog .rnp-block summary').first().click();
+  assert.ok((await page.locator('dialog').textContent()).includes('Конверсия в корзину'));
+  await page.screenshot({ path: 'artifacts/rnp.png' });
+  await page.keyboard.press('Escape');
+  await go('planning/scenarios');
+  assert.equal(await page.locator('[data-action="scenario"]').count(), 0);
+  assert.ok(!new URL(page.url()).hash.includes('/scenarios'));
   await go('finance/operations');
   await page.locator('[data-action="add-operation"]').first().click();
   await page.locator('dialog [name="amount"]').fill('7777');
@@ -309,6 +352,12 @@ try {
   assert.ok(await mobile.locator('.sidebar.open').isVisible());
   await mobile.locator('.sidebar [href*="finance"]').click();
   assert.equal(await mobile.locator('.sidebar.open').count(), 0);
+  await mobile.goto(`${base}/#planning/unit?cabinet=forma`);
+  await mobile.locator('#unit-form').waitFor();
+  await mobile.selectOption('#unit-form [name="warehouse0"]', 'kazan');
+  assert.equal(await mobile.locator('#unit-form .form-error').textContent(), '');
+  assert.ok((await mobile.locator('#unit-result').textContent()).includes('0,13'));
+  await mobile.screenshot({ path: 'artifacts/unit-mobile.png', fullPage: true });
   await mobile.goto(`${base}/#analytics/heatmap?cabinet=forma`);
   await mobile.locator('#heat-filters').waitFor();
   await mobile.screenshot({ path: 'artifacts/heatmap-mobile.png', fullPage: true });
@@ -334,7 +383,7 @@ try {
   assert.deepEqual(remote, []);
   assert.deepEqual(errors, []);
   console.log(
-    `PASS: ${visited} desktop + ${visited} mobile screens, reverse/single/cross-month/manual/keyboard calendar selection and cancel, stable planning DOM/focus/scroll, monthly plans, finance, heatmap, login preview, persistence, CSV and reset. No external requests or browser errors.`,
+    `PASS: ${visited} desktop + ${visited} mobile screens, full RNP, warehouse/dimensions/allocation/tariff unit calculations, calendar, stable planning DOM/focus/scroll, finance, heatmap, login, persistence, CSV and reset. No external requests or browser errors.`,
   );
 } finally {
   if (browser) await browser.close();

@@ -3,8 +3,9 @@ export const esc = (value) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-export const num = (n) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(Number(n) || 0);
-export const money = (n) => `${num(n)} ₽`;
+export const num = (n, digits = 0) =>
+  new Intl.NumberFormat('ru-RU', { maximumFractionDigits: digits }).format(Number(n) || 0);
+export const money = (n, digits = 0) => `${num(n, digits)} ₽`;
 export const pct = (n) =>
   `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format((Number(n) || 0) * 100)}%`;
 export const short = (n) =>

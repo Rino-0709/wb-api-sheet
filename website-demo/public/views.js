@@ -1,10 +1,12 @@
+import { rnpPanel, rnpValues } from './rnp.js';
+import { unitView } from './unit-view.js';
+export { unitMarkup } from './unit-view.js';
 import {
   CABINETS,
   TODAY,
   getPlan,
   sumMetrics,
   cashflow,
-  unitResult,
   heatmapReport,
   dateList,
   monthPeriods,
@@ -102,7 +104,6 @@ export const SECTIONS = [
     tabs: [
       ['plans', 'Планы'],
       ['plan-fact', 'План-факт'],
-      ['scenarios', 'Сценарии'],
       ['unit', 'Юнит-экономика'],
     ],
   },
@@ -170,7 +171,16 @@ function reportTable(c, rows = c.rows, full = false) {
       'Выкупы',
       'ДРР, заказы',
       'Марж. результат',
-      ...(full ? ['Запас, дни', 'Сегмент'] : []),
+      ...(full
+        ? [
+            'СПП',
+            'Выкуп, %',
+            'Заморожено в себестоимости',
+            'Потенциал прибыли в остатках',
+            'Запас, дни',
+            'Сегмент',
+          ]
+        : []),
     ],
     rows.map((p) => [
       productName(p),
@@ -178,7 +188,16 @@ function reportTable(c, rows = c.rows, full = false) {
       money(p.revenue),
       `<span class="${p.drr > 0.15 ? 'negative' : ''}">${pct(p.drr)}</span>`,
       `<span class="positive">${money(p.profit)}</span>`,
-      ...(full ? [badge(`${p.cover} дн.`, p.cover < 10 ? 'orange' : 'green'), badge(p.segment)] : []),
+      ...(full
+        ? [
+            pct(0.18),
+            pct(rnpValues([p], c.state, c.period).buyout),
+            money(rnpValues([p], c.state, c.period).frozenCost),
+            money(rnpValues([p], c.state, c.period).frozenProfit),
+            badge(`${p.cover} дн.`, p.cover < 10 ? 'orange' : 'green'),
+            badge(p.segment),
+          ]
+        : []),
     ]),
   );
 }
@@ -256,23 +275,15 @@ function analytics(c) {
         )
         .join('')}</div></div>`,
     );
-    const metrics = [
-      ['Спрос', 'Заказы', `${num(c.total.orders)} шт.`, 'Сумма заказанных единиц'],
-      ['Продажи', 'Выкупы', money(c.total.revenue), 'Выкупленные единицы × цена'],
-      ['Продажи', 'Доля выкупа', pct(c.total.bought / c.total.orders), 'Демонстрационная оценка периода'],
-      ['Реклама', 'ДРР от заказов', pct(c.total.ads / c.total.amount), 'Реклама / сумма заказов'],
-      ['Экономика', 'Себестоимость', money(c.total.cogs), 'Текущая стоимость × выкупы'],
-      ['Экономика', 'Комиссия и эквайринг', money(c.total.fees), '23% от выручки в демо'],
-      ['Экономика', 'Логистика', money(c.total.logistics), '95 ₽ на выкуп в демо'],
-      ['Экономика', 'Маржинальный результат', money(c.total.profit), 'До налогов и общих расходов'],
-    ];
+
     return (
       stats(c) +
       `<div class="dashboard-grid">${dynamicChart(c)}${funnel}</div>` +
+      rnpPanel(c.rows, c.state, c.period) +
       card(
-        'Все показатели кабинета',
-        'РНП · сумма за выбранный период',
-        table(['Блок', 'Показатель', 'Значение', 'Как считаем'], metrics),
+        'ТОП-5 SKU по заказам',
+        c.period.label,
+        reportTable(c, [...c.rows].sort((a, b) => b.amount - a.amount).slice(0, 5)),
       )
     );
   }
@@ -284,9 +295,24 @@ function analytics(c) {
         `${c.rows.length} вариантов · нажмите на название для подробностей`,
         reportTable(c, c.rows, true),
         button('CSV', 'export', 'download'),
-      )
+      ) +
+      rnpPanel(c.rows, c.state, c.period)
     );
-  if (c.tab === 'groups') return groupView(c, true);
+  if (c.tab === 'groups')
+    return (
+      groupView(c, true) +
+      [...new Set(c.rows.map((p) => p.group))]
+        .map(
+          (group) =>
+            `<h2 class="section-gap">${esc(group)}</h2>` +
+            rnpPanel(
+              c.rows.filter((p) => p.group === group),
+              c.state,
+              c.period,
+            ),
+        )
+        .join('')
+    );
   if (c.tab === 'abc') {
     const filtered = c.segment ? c.rows.filter((p) => p.segment === c.segment) : c.rows;
     return (
@@ -618,40 +644,8 @@ function stocks(c) {
 }
 
 function planning(c) {
-  if (c.tab === 'unit') {
-    const p = c.rows[0] || c.state.products[0];
-    const result = unitResult({
-      price: p.price,
-      cost: p.cost,
-      commission: 23,
-      buyout: 85,
-      logistics: 95,
-      ads: 200,
-    });
-    return (
-      note(
-        'Сценарий до налогов и общехозяйственных расходов. Изменение параметров не меняет цену WB или себестоимость товара.',
-      ) +
-      `<div class="equal-grid">${card('Что будет, если…', 'Измените параметры и пересчитайте', `<form id="unit-form" class="card-body"><div class="form-grid">${field('price', 'Цена продажи, ₽', p.price, 'number', 'min="1" max="10000000" step="0.01" required')}${field('cost', 'Себестоимость, ₽', p.cost, 'number', 'min="0" max="10000000" step="0.01" required')}${field('commission', 'Комиссия и эквайринг, %', 23, 'number', 'min="0" max="99" step="0.1" required')}${field('buyout', 'Ожидаемый выкуп, %', 85, 'number', 'min="1" max="100" required')}${field('logistics', 'Логистика на заказ, ₽', 95, 'number', 'min="0" max="1000000" required')}${field('ads', 'Реклама на выкуп, ₽', 200, 'number', 'min="0" max="1000000" required')}</div><div class="form-actions"><button class="btn primary" type="submit">Пересчитать сценарий ${icon('arrow')}</button></div><p class="form-error" role="alert"></p></form>`)}${card('Экономика одной единицы', 'Ожидаемые значения сценария', `<div class="card-body" id="unit-result">${unitMarkup(result)}</div>`)}</div>`
-    );
-  }
+  if (c.tab === 'unit') return unitView(c);
   const months = monthPeriods(c.period);
-  if (c.tab === 'scenarios')
-    return (
-      note(
-        'Сценарий заменит полные месячные черновики месяцев выбранного диапазона. Дни вне видимого диапазона также будут распределены заново.',
-      ) +
-      `<div class="triple-grid">${[
-        ['Осторожный', 0.8, 'Снизить риск избыточного запаса'],
-        ['Базовый', 1, 'Сохранить текущий темп'],
-        ['Рост', 1.3, 'Проверить потенциал расширения'],
-      ]
-        .map(
-          ([name, f, desc]) =>
-            `<section class="card pricing"><span class="mini-label">${esc(months.map((m) => m.label).join(' · '))}</span><h3>${name}</h3><div class="price">${num(c.rows.reduce((s, p) => s + Math.round(p.demand * 36 * f), 0) * months.length)} <small>шт.</small></div><p class="muted">${desc}</p><ul><li>${icon('check')}Полные месячные планы: ${months.length}</li><li>${icon('check')}Отдельный черновик, не факт</li></ul>${button('Применить к черновику', 'scenario', 'arrow', 'primary', `data-value="${f}"`)}</section>`,
-        )
-        .join('')}</div>`
-    );
   if (c.tab === 'plan-fact')
     return card(
       'Идём ли мы к цели?',
@@ -702,9 +696,6 @@ function planning(c) {
       )
       .join('')
   );
-}
-export function unitMarkup(r) {
-  return `<div class="mini-label">МАРЖИНАЛЬНЫЙ РЕЗУЛЬТАТ НА ВЫКУП</div><div class="big-value ${r.profit < 0 ? 'negative' : 'positive'}">${money(r.profit)}</div><div class="setting-row"><span>Маржинальность</span><strong>${pct(r.margin)}</strong></div><div class="setting-row"><span>Расходы на единицу</span><strong>${money(r.expenses)}</strong></div><div class="setting-row"><span>Цена безубыточности</span><strong>${money(r.breakeven)}</strong></div><p class="muted section-gap" style="font-size:11px;line-height:1.7">Цена − себестоимость − комиссия − логистика / доля выкупа − реклама. Упрощённая демонстрационная модель.</p>`;
 }
 
 function finance(c) {
@@ -771,7 +762,10 @@ function finance(c) {
       ['Себестоимость проданных товаров', -c.total.cogs, ''],
       ['Комиссии и эквайринг', -c.total.fees, ''],
       ['Логистика', -c.total.logistics, ''],
+      ['Платное хранение', -c.total.storage, ''],
+      ['Платная приёмка', -c.total.acceptance, ''],
       ['Реклама', -c.total.ads, ''],
+      ['Внешний маркетинг', -c.total.externalAds, ''],
       ['Маржинальный результат', c.total.profit, 'total'],
       ['ФОТ · условное начисление', -payroll, ''],
       ['Общехозяйственные расходы · оценка', -overhead, ''],

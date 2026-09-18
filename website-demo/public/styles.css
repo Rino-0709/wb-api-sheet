@@ -2194,3 +2194,58 @@ dialog.wide {
     width: 100%;
   }
 }
+.rnp-block {
+  border-top: 1px solid var(--line, #e1e6dd);
+}
+.rnp-block summary {
+  padding: 18px 22px;
+  cursor: pointer;
+  font-weight: 650;
+}
+.rnp-block summary small {
+  margin-left: 12px;
+  font-weight: 400;
+  color: #697767;
+}
+.metric-definition {
+  display: block;
+  max-width: 320px;
+  white-space: normal;
+  margin-top: 5px;
+  font-size: 10px;
+  color: #697767;
+  line-height: 1.5;
+}
+.rnp-grid td:first-child {
+  min-width: 260px;
+}
+.unit-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.unit-layout > * {
+  min-width: 0;
+}
+.unit-warehouses {
+  margin-top: 18px;
+}
+.unit-warehouse {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(75px, 1fr);
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.unit-layout .muted {
+  line-height: 1.6;
+  font-size: 12px;
+}
+.unit-layout .setting-row {
+  gap: 16px;
+}
+@media (max-width: 1100px) {
+  .unit-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

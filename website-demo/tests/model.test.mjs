@@ -23,6 +23,9 @@ import {
   PLAN_END,
 } from '../public/model.js';
 import { SECTIONS, VIEW } from '../public/views.js';
+import { unitDefaults } from '../public/unit.js';
+import { RNP_CATALOG, rnpValues } from '../public/rnp.js';
+import { num, money } from '../public/ui.js';
 
 test('deterministic fictional fixtures with two isolated cabinets', () => {
   assert.deepEqual(createDemo(), createDemo());
@@ -34,7 +37,10 @@ test('unit cost is separate from aggregate cost of goods', () => {
     m = productMetrics(p);
   assert.equal(m.cost, p.cost);
   assert.equal(m.cogs, m.bought * p.cost);
-  assert.equal(m.profit, m.revenue - m.cogs - m.ads - m.fees - m.logistics);
+  assert.equal(
+    m.profit,
+    m.revenue - m.cogs - m.ads - m.fees - m.logistics - m.storage - m.acceptance - m.externalAds,
+  );
   assert.equal(productMetrics({ ...p, cost: 0 }).profit - m.profit, m.cogs);
 });
 test('daily and cabinet aggregates reconcile in each date range', () => {
@@ -91,11 +97,91 @@ test('month plan distribution is exact for short and leap months', () => {
     }
   for (const total of [-1, 0.3, NaN, Infinity]) assert.throws(() => distributePlan(total));
 });
-test('unit scenario rejects impossible denominators', () => {
-  const params = { price: 2000, cost: 500, commission: 20, buyout: 80, logistics: 100, ads: 150 };
-  assert.equal(unitResult(params).profit, 825);
-  assert.throws(() => unitResult({ ...params, buyout: 0 }));
-  assert.throws(() => unitResult({ ...params, commission: 100 }));
+test('unit rejects invalid inputs and does not turn missing tariffs into free services', () => {
+  assert.ok(money(0.125, 2).startsWith('0,13'));
+  assert.equal(num(2.5, 3), '2,5');
+  const params = unitDefaults(createDemo().products[0]);
+  for (const invalid of [
+    { buyout: 0 },
+    { width: 0 },
+    { cost: -1 },
+    { spp: 101 },
+    { quantity: 1.5 },
+    { price: '' },
+    { cost: Infinity },
+    { warehouse0: 'unknown' },
+    { share0: 99 },
+    { warehouse1: 'koledino', share0: 50, share1: 50 },
+    { category: 'unknown' },
+    { tariffDate: '2026-09-19' },
+    { warehouse1: '', share0: 90, share1: 10 },
+  ])
+    assert.throws(() => unitResult({ ...params, ...invalid }), JSON.stringify(invalid));
+  assert.equal(unitResult({ ...params, tax: 100 }).breakeven, null);
+  assert.equal(unitResult({ ...params, cost: 0, delivery: 0, packaging: 0 }).roi, null);
+});
+test('unit warehouse, dimensions, storage term, mode and buyout drive costs', () => {
+  const p = { ...unitDefaults(createDemo().products[0]), width: 10, length: 25, height: 10, buyout: 80 };
+  const a = unitResult(p);
+  assert.equal(a.volume, 2.5);
+  assert.equal(a.acceptance, 2.5 * 1.7 * 2);
+  assert.equal(a.logistics, (52 + 1.5 * 14) * 1.5);
+  assert.ok(Math.abs(a.storage - (0.12 + 1.5 * 0.04) * 30) < 1e-9);
+  const b = unitResult({ ...p, warehouse0: 'kazan' });
+  assert.equal(b.acceptance, 0);
+  assert.ok(b.storage < a.storage && b.logistics < a.logistics);
+  const split = unitResult({ ...p, share0: 50, warehouse1: 'kazan', share1: 50 });
+  for (const key of ['acceptance', 'storage', 'logistics'])
+    assert.ok(Math.abs(split[key] - (a[key] + b[key]) / 2) < 1e-9);
+  assert.equal(unitResult({ ...p, buyout: 100 }).reversePerBuyout, 0);
+  assert.ok(unitResult({ ...p, height: 20 }).logistics > a.logistics);
+  assert.equal(unitResult({ ...p, storageDays: 0 }).storage, 0);
+  const fbs = unitResult({ ...p, mode: 'FBS' });
+  assert.equal(fbs.storage, 0);
+  assert.equal(fbs.acceptance, 0);
+  assert.equal(fbs.logistics, (58 + 1.5 * 15) * 1.5);
+  assert.equal(a.profit, p.price - a.logistics - a.additional - a.fullCost - a.tax);
+  assert.equal(a.batchProfit, a.profit * p.quantity);
+  const breakEven = unitResult({ ...p, price: a.breakeven });
+  assert.ok(Math.abs(breakEven.profit) < 1e-8);
+});
+test('unit template formula with IL, IRP, SPP and tax reconciles', () => {
+  const p = { ...unitDefaults(createDemo().products[0]), il: 1.2, irp: 0.03, tax: 6 };
+  const r = unitResult(p);
+  assert.ok(Math.abs(r.buyerPrice - p.price * 0.82) < 1e-9);
+  assert.equal(r.commission, r.buyerPrice * 0.23);
+  assert.equal(r.tax, Math.max(0, r.afterWb) * 0.06);
+  assert.ok(Math.abs(unitResult({ ...p, price: r.breakeven }).profit) < 1e-8);
+});
+test('RNP covers all nonempty SKU metric rows and removes scenario navigation', () => {
+  const blank = new Set([12, 15, 17, 20, 24, 26, 31, 56, 60, 64, 68, 97, 101, 105, 109, 111, 113]);
+  for (let row = 6; row <= 126; row++)
+    if (!blank.has(row) && !(row >= 71 && row <= 91))
+      assert.ok(
+        RNP_CATALOG.some((m) => m.row === row),
+        `Missing row ${row}`,
+      );
+  assert.ok(RNP_CATALOG.some((m) => m.row === '71–91'));
+  assert.equal(new Set(RNP_CATALOG.map((m) => m.key)).size, RNP_CATALOG.length);
+  assert.ok(!SECTIONS.find((s) => s.id === 'planning').tabs.some(([id]) => id === 'scenarios'));
+});
+test('RNP ratios, frozen balances, expenses and warehouse breakdown reconcile', () => {
+  const state = createDemo(),
+    rows = report(state, 'all', PERIODS.month);
+  const v = rnpValues(rows, state, PERIODS.month);
+  for (const m of RNP_CATALOG) assert.ok(v[m.key] === null || Number.isFinite(v[m.key]), m.key);
+  assert.equal(v.frozenCost, v.frozenCostStock + v.frozenCostTransit);
+  assert.equal(v.frozenProfit, v.frozenRevenue - v.frozenCost);
+  assert.equal(v.capitalization, v.frozenRevenueStock);
+  assert.equal(v.stock, v.warehouse0 + v.warehouse1 + v.warehouse2);
+  assert.equal(v.buyout, v.bought / (v.bought + v.cancelled));
+  assert.equal(v.adSpendManual + v.adSpendUnified, v.ads);
+  assert.equal(v.roi, v.profit / v.cogs);
+  assert.equal(v.profit, v.revenue - v.fees - v.logistics - v.cogs - v.marketing - v.storage - v.acceptance);
+  const day = rows[0].days[0],
+    single = rnpValues([{ ...rows[0], ...day, days: [day] }], state, { from: day.date, to: day.date });
+  assert.equal(single.frozenCost, rnpValues([rows[0]], state, PERIODS.month).frozenCost);
+  for (const value of Object.values(rnpValues([], state, PERIODS.month))) assert.equal(value, null);
 });
 test('local state recovers when unavailable, malformed or old', () => {
   for (const raw of [null, 'not-json', '{}', '{"version":0}'])

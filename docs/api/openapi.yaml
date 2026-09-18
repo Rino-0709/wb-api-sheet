@@ -6315,8 +6315,11 @@ paths:
       operationId: post_api_web_v1_organizations_org_id_cabinets_cabinet_id_unit_economics_calculate
       tags:
       - Planning
-      summary: Calculate before-tax scenario
-      description: Calculate before-tax scenario
+      summary: Calculate warehouse-based unit economics
+      description: >-
+        Template-compatible estimate with automatic logistics, storage, acceptance and category commission.
+        Optional template tax estimate is separate from operational profit. Missing applicable tariff
+        snapshot returns 409 DATA_INCOMPLETE. No writes to WB, product cost or published plans.
       security:
       - Session: []
         CsrfCookie: []
@@ -6332,7 +6335,7 @@ paths:
         schema: *id001
       responses:
         '200':
-          description: Calculate before-tax scenario
+          description: Unit result with tariff provenance and expense breakdown
           headers:
             X-Request-ID:
               schema: *id001
@@ -6350,6 +6353,8 @@ paths:
           $ref: '#/components/responses/Error404'
         '405':
           $ref: '#/components/responses/Error405'
+        '409':
+          $ref: '#/components/responses/Error409'
         '413':
           $ref: '#/components/responses/Error413'
         '415':
@@ -6371,6 +6376,31 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UnitInput'
+            example:
+              product_id: product_demo
+              category: Одежда
+              mode: FBO
+              tariff_date: '2026-09-18'
+              sale_price: '3290.00'
+              unit_cost: '1120.00'
+              delivery_to_wb: '25.00'
+              packaging: '18.00'
+              width_cm: 20
+              length_cm: 25
+              height_cm: 5
+              warehouses:
+              - warehouse_id: warehouse_demo
+                share: 1
+              logistics_index: 1
+              irp_ratio: 0
+              storage_days: 30
+              acquiring_ratio: 0.015
+              buyout_ratio: 0.85
+              spp_ratio: 0.18
+              drr_ratio: 0.10
+              tax_ratio: 0
+              quantity: 100
+              formula_version: template_unit_v1
   /api/web/v1/organizations/{org_id}/cabinets/{cabinet_id}/unit-economics/scenarios:
     get:
       operationId: get_api_web_v1_organizations_org_id_cabinets_cabinet_id_unit_economics_scenarios
@@ -14030,6 +14060,7 @@ components:
           - ratio
           - days
           - score
+          - liters
         status:
           type: string
           enum:
@@ -14120,6 +14151,7 @@ components:
           - ratio
           - days
           - score
+          - liters
         formula: *id008
         aggregation:
           type: string
@@ -14170,6 +14202,7 @@ components:
           - ratio
           - days
           - score
+          - liters
         formula: *id008
         source_datasets:
           type: array
@@ -14829,8 +14862,7 @@ components:
           type: string
           enum:
           - base
-          - cautious
-          - growth
+          description: Compatibility field only. No scenario chooser or bulk scenario action in planning.
         copy_from_plan_id: *id001
       required:
       - month
@@ -14848,8 +14880,7 @@ components:
           type: string
           enum:
           - base
-          - cautious
-          - growth
+          description: Compatibility field only; versions are drafts and publications, not alternative scenarios.
         status:
           type: string
           enum:
@@ -14998,10 +15029,43 @@ components:
         product_id: *id001
         sale_price: *id013
         unit_cost: *id013
-        commission_ratio:
+        category: *id007
+        mode:
+          type: string
+          enum: [FBO, FBS]
+        tariff_date: *id005
+        delivery_to_wb: *id013
+        packaging: *id013
+        width_cm:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1000
+        length_cm:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1000
+        height_cm:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1000
+        warehouses:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/UnitWarehouseAllocation'
+        logistics_index:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 100
+        irp_ratio:
           type: number
           minimum: 0
           maximum: 1
+        storage_days:
+          type: integer
+          minimum: 0
+          maximum: 3650
         acquiring_ratio:
           type: number
           minimum: 0
@@ -15010,22 +15074,105 @@ components:
           type: number
           exclusiveMinimum: 0
           maximum: 1
-        forward_logistics: *id013
-        return_logistics: *id013
-        ads_per_order: *id013
-        other_per_buyout: *id013
+        spp_ratio:
+          type: number
+          minimum: 0
+          maximum: 1
+        drr_ratio:
+          type: number
+          minimum: 0
+          maximum: 1
+        tax_ratio:
+          type: number
+          minimum: 0
+          maximum: 1
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 10000000
+        formula_version:
+          type: string
+          enum: [template_unit_v1]
       required:
       - product_id
       - sale_price
       - unit_cost
-      - commission_ratio
+      - category
+      - mode
+      - tariff_date
+      - delivery_to_wb
+      - packaging
+      - width_cm
+      - length_cm
+      - height_cm
+      - warehouses
+      - logistics_index
+      - irp_ratio
+      - storage_days
       - acquiring_ratio
       - buyout_ratio
-      - forward_logistics
-      - return_logistics
-      - ads_per_order
-      - other_per_buyout
-      description: Draft operational scenario, before tax and organization overhead; no writes to WB.
+      - spp_ratio
+      - drr_ratio
+      - tax_ratio
+      - quantity
+      - formula_version
+      description: >-
+        Proposed template-compatible estimate, not tax accounting. sale_price must be positive.
+        Category must uniquely resolve to a WB subject available in this cabinet. Unique warehouses,
+        positive shares summing to 1 within 1e-6, same cabinet scope. Logistics, storage, acceptance and
+        commission are calculated server-side from immutable tariff snapshots, never supplied as costs
+        by the client. Missing/stale/inapplicable tariffs return 409 DATA_INCOMPLETE, not zeros.
+        See ../WEBSITE_METRIC_PARITY.md for formulas, limitations and release approval requirements.
+    UnitWarehouseAllocation:
+      type: object
+      additionalProperties: false
+      properties:
+        warehouse_id: *id001
+        share:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+      required: [warehouse_id, share]
+    UnitRate:
+      type: string
+      pattern: '^(0|[1-9][0-9]*)(\.[0-9]{1,6})?$'
+      description: Nonnegative exact RUB rate, up to six fractional digits; round final money totals only.
+    UnitTariffBreakdown:
+      type: object
+      additionalProperties: false
+      properties:
+        warehouse_id: *id001
+        snapshot_id: *id001
+        tariff_date: *id005
+        fetched_at: *id010
+        share:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+        forward_per_attempt:
+          $ref: '#/components/schemas/UnitRate'
+        return_per_attempt:
+          $ref: '#/components/schemas/UnitRate'
+        storage_per_day:
+          $ref: '#/components/schemas/UnitRate'
+        acceptance_per_unit:
+          $ref: '#/components/schemas/UnitRate'
+        acceptance_coefficient:
+          type: number
+          minimum: 0
+        commission_ratio:
+          type: number
+          minimum: 0
+          maximum: 1
+        coefficients_included:
+          type: boolean
+        source:
+          type: string
+          enum: [wb_tariffs, demo]
+      required: [warehouse_id, snapshot_id, tariff_date, fetched_at, share, forward_per_attempt,
+        return_per_attempt, storage_per_day, acceptance_per_unit, acceptance_coefficient,
+        commission_ratio, coefficients_included, source]
+      description: Per-warehouse rates before share weighting. Snapshot also retains source bases, subject and delivery mode.
     UnitResult:
       type: object
       additionalProperties: false
@@ -15037,7 +15184,13 @@ components:
           items:
             $ref: '#/components/schemas/Metric'
           minItems: 0
-          maxItems: 15
+          maxItems: 40
+        tariff_breakdown:
+          type: array
+          minItems: 1
+          maxItems: 6
+          items:
+            $ref: '#/components/schemas/UnitTariffBreakdown'
         formula_version: *id007
         warnings:
           type: array
@@ -15049,6 +15202,7 @@ components:
       required:
       - inputs
       - metrics
+      - tariff_breakdown
       - formula_version
       - warnings
       - meta

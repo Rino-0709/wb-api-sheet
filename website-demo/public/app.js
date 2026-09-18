@@ -41,6 +41,8 @@ import {
   note,
 } from './ui.js';
 import { SECTIONS, VIEW, unitMarkup } from './views.js';
+import { unitDefaults } from './unit.js';
+import { rnpPanel } from './rnp.js';
 import { openRangePicker } from './calendar.js';
 
 let state;
@@ -59,7 +61,7 @@ let cabinet = 'all',
 let heatFilters = {};
 let focusRangeAfterNavigation = false;
 let selectedRange = normalizePeriod(PERIODS.month);
-const rangeMax = () => (section === 'planning' && ['plans', 'scenarios'].includes(tab) ? PLAN_END : TODAY);
+const rangeMax = () => (section === 'planning' && tab === 'plans' ? PLAN_END : TODAY);
 let toastTimer,
   drawerProduct,
   drawerTab = 'Динамика',
@@ -286,6 +288,9 @@ function openProduct(id, active = 'Динамика') {
           ['Выкупы', money(p.revenue)],
           ['Комиссия и эквайринг', money(p.fees)],
           ['Логистика', money(p.logistics)],
+          ['Хранение', money(p.storage)],
+          ['Платная приёмка', money(p.acceptance)],
+          ['Внешний маркетинг', money(p.externalAds)],
           ['Маржинальный результат', money(p.profit)],
         ],
       ) + button('Изменить параметры', 'edit-product', 'edit', 'section-gap', `data-id="${p.id}"`);
@@ -313,9 +318,10 @@ function openProduct(id, active = 'Динамика') {
         .map((n) => `<p><small>${esc(n.date)}</small><br>${esc(n.text)}</p>`)
         .join('') || '<p>Заметок пока нет.</p>'
     }</div><form data-form="note" data-id="${id}"><label class="field">Новая заметка<textarea name="text" maxlength="1000" required placeholder="Например: проверить фотографии карточки"></textarea></label><div class="form-actions"><button class="btn primary" type="submit">Добавить заметку</button></div></form>`;
+  if (active === 'Все метрики') body = rnpPanel([p], state, selectedRange);
   modal(
     'Карточка товара',
-    `<div class="hero-product">${productArt(p)}<div>${badge(CABINETS.find((b) => b.id === p.cabinet).short, 'gray')}<h2>${esc(p.name)}</h2><p>${esc(p.sku)} · ${esc(p.category)}</p><p class="section-gap">${money(p.price)} · цена продавца</p></div></div><div class="drawer-metrics"><div><small>Заказы</small><strong>${num(p.orders)} шт.</strong></div><div><small>Выкупы</small><strong>${short(p.revenue)} ₽</strong></div><div><small>Маржа</small><strong>${pct(p.margin)}</strong></div></div><div class="tabs">${['Динамика', 'Реклама', 'Остатки', 'Экономика', 'План', 'События'].map((t) => `<button class="btn ghost small ${active === t ? 'positive' : ''}" data-action="drawer-tab" data-value="${t}">${t}</button>`).join('')}</div>${body}`,
+    `<div class="hero-product">${productArt(p)}<div>${badge(CABINETS.find((b) => b.id === p.cabinet).short, 'gray')}<h2>${esc(p.name)}</h2><p>${esc(p.sku)} · ${esc(p.category)}</p><p class="section-gap">${money(p.price)} · цена продавца</p></div></div><div class="drawer-metrics"><div><small>Заказы</small><strong>${num(p.orders)} шт.</strong></div><div><small>Выкупы</small><strong>${short(p.revenue)} ₽</strong></div><div><small>Маржа</small><strong>${pct(p.margin)}</strong></div></div><div class="tabs">${['Динамика', 'Реклама', 'Остатки', 'Экономика', 'Все метрики', 'План', 'События'].map((t) => `<button class="btn ghost small ${active === t ? 'positive' : ''}" data-action="drawer-tab" data-value="${t}">${t}</button>`).join('')}</div>${body}`,
     { drawer: true },
   );
 }
@@ -556,15 +562,7 @@ document.addEventListener('click', (event) => {
     );
     return;
   }
-  if (action === 'scenario') {
-    confirmation(
-      'Заменить черновик выбранных товаров?',
-      'Полные месячные планы текущего диапазона будут распределены заново, включая невидимые дни. Изменятся только локальные тестовые значения.',
-      'scenario',
-      value,
-    );
-    return;
-  }
+
   if (action === 'add-placement') {
     form(
       'Новое размещение',
@@ -671,22 +669,12 @@ document.addEventListener('click', (event) => {
     if (kind === 'publish-plan' && monthPeriods(selectedRange).some((m) => m.month === id))
       for (const p of context().rows)
         state.plans[planKey(p.id, id)] = { ...getPlan(state, p, id), status: 'published' };
-    if (kind === 'scenario')
-      for (const m of monthPeriods(selectedRange))
-        for (const p of context().rows) {
-          const total = Math.round(p.demand * 36 * Number(id));
-          state.plans[planKey(p.id, m.month)] = {
-            total,
-            days: distributePlan(total, m.days),
-            status: 'draft',
-          };
-        }
     if (kind === 'close-period' && /^2026-08$/.test(id))
       state.settings.closedMonths[id] = !state.settings.closedMonths[id];
     save('Изменения сохранены только в демо');
     closeModal();
     render();
-    if (kind === 'scenario') navigate('planning/plans');
+
     if (kind === 'reset') navigate('overview');
   }
 });
@@ -708,7 +696,31 @@ function updatePlanCells(product, month, redistribute) {
   });
 }
 
+function recalculateUnit(f) {
+  try {
+    const result = unitResult(Object.fromEntries(new FormData(f)));
+    document.querySelector('#unit-result').innerHTML = unitMarkup(result);
+    f.querySelector('.form-error').textContent = '';
+  } catch (error) {
+    f.querySelector('.form-error').textContent = error.message;
+    document.querySelector('#unit-result').innerHTML =
+      '<p class="muted">Расчёт недоступен. Исправьте параметры слева.</p>';
+  }
+}
 document.addEventListener('change', (event) => {
+  const unitForm = event.target.closest('#unit-form');
+  if (unitForm) {
+    if (event.target.name === 'product') {
+      const product = context().rows.find((p) => p.id === event.target.value);
+      if (product) {
+        const defaults = unitDefaults(product);
+        for (const key of ['category', 'price', 'cost', 'width', 'length', 'height'])
+          unitForm.elements.namedItem(key).value = defaults[key];
+      }
+    }
+    recalculateUnit(unitForm);
+    return;
+  }
   const el = event.target;
   if (el.closest('#heat-filters')) {
     if (['brand', 'category'].includes(el.name)) {
@@ -823,13 +835,7 @@ document.addEventListener('submit', (event) => {
     return;
   }
   if (f.id === 'unit-form') {
-    try {
-      const result = unitResult(Object.fromEntries(Object.entries(data).map(([k, v]) => [k, Number(v)])));
-      document.querySelector('#unit-result').innerHTML = unitMarkup(result);
-      f.querySelector('.form-error').textContent = '';
-    } catch (e) {
-      f.querySelector('.form-error').textContent = e.message;
-    }
+    recalculateUnit(f);
     return;
   }
   const kind = f.dataset.form,

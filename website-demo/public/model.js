@@ -1,4 +1,5 @@
 export const STORAGE_KEY = 'prime-seller-demo-v1';
+export { unitResult } from './unit.js';
 export const TODAY = '2026-09-18';
 export const DEMO_START = '2026-08-01';
 export const PLAN_END = '2026-09-30';
@@ -387,6 +388,9 @@ export function productMetrics(product, period = PERIODS.month) {
     const fees = Math.round(revenue * 0.23);
     const logistics = bought * 95;
     const cogs = bought * product.cost;
+    const storage = Math.round(product.stock * 0.15);
+    const acceptance = day % 7 === 1 ? Math.round(product.demand * 7 * 3.5) : 0;
+    const externalAds = Math.round(amount * 0.012);
     return {
       date,
       orders,
@@ -397,7 +401,10 @@ export function productMetrics(product, period = PERIODS.month) {
       fees,
       logistics,
       cogs,
-      profit: revenue - ads - fees - logistics - cogs,
+      storage,
+      acceptance,
+      externalAds,
+      profit: revenue - ads - externalAds - fees - logistics - cogs - storage - acceptance,
     };
   });
   const totals = sumMetrics(days);
@@ -413,10 +420,20 @@ export function productMetrics(product, period = PERIODS.month) {
 
 export function sumMetrics(rows) {
   return Object.fromEntries(
-    ['orders', 'bought', 'amount', 'revenue', 'ads', 'fees', 'logistics', 'cogs', 'profit'].map((key) => [
-      key,
-      rows.reduce((s, row) => s + (row[key] || 0), 0),
-    ]),
+    [
+      'orders',
+      'bought',
+      'amount',
+      'revenue',
+      'ads',
+      'fees',
+      'logistics',
+      'cogs',
+      'profit',
+      'storage',
+      'acceptance',
+      'externalAds',
+    ].map((key) => [key, rows.reduce((s, row) => s + (row[key] || 0), 0)]),
   );
 }
 
@@ -513,27 +530,6 @@ export function planForPeriod(state, product, period) {
     (sum, day) => sum + getPlan(state, product, day.slice(0, 7)).days[Number(day.slice(-2)) - 1],
     0,
   );
-}
-export function unitResult({ price, cost, commission, buyout, logistics, ads }) {
-  if (
-    ![price, cost, commission, buyout, logistics, ads].every(Number.isFinite) ||
-    price <= 0 ||
-    cost < 0 ||
-    commission < 0 ||
-    commission >= 100 ||
-    buyout <= 0 ||
-    buyout > 100 ||
-    logistics < 0 ||
-    ads < 0
-  )
-    throw new Error('Проверьте значения сценария');
-  const expenses = cost + (price * commission) / 100 + logistics / (buyout / 100) + ads;
-  return {
-    expenses,
-    profit: price - expenses,
-    margin: (price - expenses) / price,
-    breakeven: (cost + logistics / (buyout / 100) + ads) / (1 - commission / 100),
-  };
 }
 export function csv(rows) {
   return (
