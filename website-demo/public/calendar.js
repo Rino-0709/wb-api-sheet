@@ -1,4 +1,4 @@
-import { isDateKey, normalizePeriod, shiftDate } from './model.js';
+import { isDateKey, calendarPeriod, shiftDate } from './dates.js';
 import { esc, icon } from './ui.js';
 
 const label = (value) =>
@@ -13,7 +13,8 @@ const nextMonth = (month, delta) => {
   return new Date(Date.UTC(year, number - 1 + delta, 1, 12)).toISOString().slice(0, 7);
 };
 
-export function openRangePicker({ value, min, max, onApply }) {
+export function openRangePicker({ value, min, max, onApply, limitsLabel = 'Диапазон демо' }) {
+  const normalizePeriod = (input) => calendarPeriod(input, min, max);
   const trigger = document.activeElement;
   const dialog = document.createElement('dialog');
   dialog.id = 'range-dialog';
@@ -68,7 +69,7 @@ export function openRangePicker({ value, min, max, onApply }) {
   function render(focusDate) {
     const second = nextMonth(month, 1);
     dialog.innerHTML = `<div class="dialog-header"><h2 id="range-title">Выберите период</h2><button type="button" class="icon-btn" data-range-action="cancel" aria-label="Закрыть календарь">${icon('close')}</button></div>
-      <p class="muted calendar-limits">Диапазон демо: ${label(min)} — ${label(max)}. Дни вне этих границ недоступны.</p>
+      <p class="muted calendar-limits">${esc(limitsLabel)}: ${label(min)} — ${label(max)}. Дни вне этих границ недоступны.</p>
       <div class="calendar-toolbar"><button class="icon-btn" type="button" data-range-action="prev" aria-label="Предыдущий месяц" ${month <= min.slice(0, 7) ? 'disabled' : ''}>←</button>
       <label class="field">Месяц<select aria-label="Месяц календаря" id="calendar-month">${(() => {
         const options = [];

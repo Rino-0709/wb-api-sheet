@@ -6,8 +6,9 @@
   "description": "Isolated interactive prototype using synthetic data only",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/model.test.mjs",
+    "test": "node --test tests/model.test.mjs tests/api.test.mjs",
     "test:e2e": "node tests/smoke.mjs",
+    "test:api": "node tests/api-smoke.mjs",
     "format": "prettier --write public server.mjs tests package.json README.md"
   },
   "engines": {

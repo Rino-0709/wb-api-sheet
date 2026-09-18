@@ -1,0 +1,243 @@
+.api-auth {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: radial-gradient(ellipse at 90% 10%, #e6ecd6, transparent 65%), var(--paper);
+}
+.api-intro {
+  padding: clamp(30px, 6vw, 96px);
+  background: radial-gradient(ellipse at 0 100%, #315f4a, transparent), var(--forest);
+  color: #f6f9ef;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 32px;
+}
+.api-brand {
+  font-size: 23px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.api-intro h1 {
+  font-size: clamp(38px, 4.8vw, 72px);
+  letter-spacing: -2px;
+}
+.api-eyebrow {
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  font-size: 11px;
+}
+.api-login {
+  align-self: center;
+  padding: clamp(24px, 6vw, 96px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+  min-width: 0;
+}
+.api-login h2 {
+  font-size: 28px;
+}
+.api-code {
+  font-size: 44px;
+  letter-spacing: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.api-demo-link {
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  margin-top: 16px;
+}
+.api-shell {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.api-nav {
+  min-width: 0;
+  background: var(--forest);
+  color: #e3eee5;
+  padding: 28px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.api-nav nav {
+  display: grid;
+  gap: 4px;
+}
+.api-nav nav a {
+  padding: 14px 12px;
+  border-radius: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.api-nav a[aria-current] {
+  background: #31594b;
+  color: var(--lime);
+}
+.api-nav small {
+  color: #9bbcac;
+  font-size: 10px;
+}
+.api-main {
+  padding: 26px 36px;
+  min-width: 0;
+}
+.api-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 32px;
+}
+.api-main label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.api-main select {
+  padding: 10px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-width: 100%;
+}
+.api-tabs {
+  display: flex;
+  gap: 20px;
+  overflow-x: auto;
+  margin: 24px 0;
+  border-bottom: 1px solid var(--line);
+}
+.api-tabs a {
+  white-space: nowrap;
+  padding: 12px 0;
+}
+.api-tabs a[aria-current] {
+  border-bottom: 2px solid var(--green);
+}
+.api-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 20px 0;
+}
+.api-notice {
+  padding: 22px;
+  background: #fff8e9;
+  border: 1px solid #eadbbc;
+  border-radius: 12px;
+  margin: 16px 0;
+  overflow-wrap: anywhere;
+}
+.api-notice p {
+  margin-top: 10px;
+}
+.api-provenance {
+  margin: 20px 0;
+  color: #65766c;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.api-provenance pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.api-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 20px 0;
+}
+.api-metrics article {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  overflow-wrap: anywhere;
+}
+.api-metrics strong {
+  display: block;
+  font-size: 23px;
+  margin-top: 14px;
+}
+.api-metrics small,
+.api-table small {
+  display: block;
+  margin-top: 6px;
+  font-weight: normal;
+}
+.api-table {
+  overflow: auto;
+  max-height: 65vh;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.api-table table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+}
+.api-table td,
+.api-table th {
+  text-align: left;
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.api-table th {
+  position: sticky;
+  top: 0;
+  background: #edf1e8;
+}
+#api-view {
+  margin-top: 20px;
+}
+@media (max-width: 760px) {
+  .api-auth {
+    grid-template-columns: 1fr;
+  }
+  .api-intro {
+    padding: 28px;
+    gap: 20px;
+  }
+  .api-intro h1 {
+    font-size: 36px;
+  }
+  .api-login {
+    padding: 28px;
+  }
+  .api-shell {
+    grid-template-columns: 1fr;
+  }
+  .api-nav {
+    gap: 16px;
+    padding: 18px;
+  }
+  .api-nav nav {
+    display: flex;
+    overflow-x: auto;
+  }
+  .api-nav nav a {
+    white-space: nowrap;
+    padding: 10px;
+  }
+  .api-nav > p,
+  .api-nav > small {
+    display: none;
+  }
+  .api-main {
+    padding: 22px 18px;
+  }
+  .api-top {
+    flex-wrap: wrap;
+  }
+}

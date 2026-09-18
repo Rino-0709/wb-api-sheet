@@ -243,7 +243,7 @@ function loginDemo(step = 'start') {
   };
   modal(
     'Вход через Telegram',
-    `<div class="login-flow">${note('Интерактивный макет. Telegram, авторизация и платежи не подключены.')}${screens[step] || screens.start}</div>`,
+    `<div class="login-flow">${note('Интерактивный макет. Telegram, авторизация и платежи не подключены.')}<p><a class="btn" href="/api.html">Открыть вход с подключением к API</a></p>${screens[step] || screens.start}</div>`,
   );
 }
 
