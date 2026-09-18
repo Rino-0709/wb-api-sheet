@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from database.engine import create_tables
@@ -21,6 +21,40 @@ class ManualInputsDbService:
             return
         await create_tables()
         self.__class__._tables_ready = True
+
+    async def save_planning_batch(
+        self, spreadsheet_id: str, report_date: date,
+        items: list[dict[str, Any]], telegram_id: int | None = None,
+    ) -> None:
+        """Commit a bounded planning edit as one transaction, including clears."""
+        await self.ensure_tables()
+        cleared = []
+        payload = []
+        for item in items:
+            if item["value"] in (None, ""):
+                cleared.append((item["entity_key"], item["field_key"]))
+            else:
+                payload.append({
+                    "spreadsheet_id": spreadsheet_id, "telegram_id": telegram_id,
+                    "entity_type": "planning_variant", "report_date": report_date,
+                    "entity_key": item["entity_key"], "field_key": item["field_key"],
+                    "value_json": json.dumps(item["value"], ensure_ascii=False, allow_nan=False),
+                })
+        async with get_session() as session:
+            if cleared:
+                await session.execute(delete(ManualInputValue).where(
+                    ManualInputValue.spreadsheet_id == spreadsheet_id,
+                    ManualInputValue.entity_type == "planning_variant",
+                    ManualInputValue.report_date == report_date,
+                    tuple_(ManualInputValue.entity_key, ManualInputValue.field_key).in_(cleared),
+                ))
+            if payload:
+                stmt = insert(ManualInputValue).values(payload)
+                await session.execute(stmt.on_conflict_do_update(
+                    constraint="uq_manual_input_value_sheet_scope",
+                    set_={"telegram_id": stmt.excluded.telegram_id,
+                          "value_json": stmt.excluded.value_json, "updated_at": func.now()},
+                ))
 
     async def save_value(
         self,

@@ -63,6 +63,7 @@
   const PLANNING_INTERNAL_ADS_COL = 44; // AR
   const PLANNING_EXTERNAL_ADS_COL = 45; // AS
   const PLANNING_VARIANT_ENTITY = 'planning_variant';
+  const PLANNING_BATCH_MAX_ROWS = 50;
 
   const MANUAL_SKU_FIELDS = [
     'Остаток на своем складе/ФФ',
@@ -76,6 +77,7 @@
     SpreadsheetApp.getUi()
       .createMenu('Prime seller')
       .addItem('Включить таблицу', 'installWorkbookTriggers')
+      .addItem('Сохранить выделенный диапазон планирования', 'saveSelectedPlanningRange')
       .addToUi();
     loadManualInputsFromStorage();
     const productsSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(MY_PRODUCTS_SHEET);
@@ -171,20 +173,7 @@
     }
 
     if (sheetName === PLANNING_SHEET) {
-      if (syncPlanningPlanEdit_(e)) {
-        refreshPlanFactFromApi_();
-        refreshClusterSheetFromApi_();
-        return;
-      }
-      if (syncPlanningDailyPlanEdit_(e)) {
-        refreshPlanFactFromApi_();
-        refreshClusterSheetFromApi_();
-        return;
-      }
-      if (syncPlanningManualMetricEdit_(e)) {
-        refreshClusterSheetFromApi_();
-        return;
-      }
+      if (syncPlanningBatchEdit_(e)) return;
       syncPlanningSelectorEdit_(e);
       return;
     }
@@ -583,86 +572,126 @@
     return values.every((value) => value === '' || value === null || value === false);
   }
 
-  function syncPlanningPlanEdit_(e) {
-    const range = e.range;
-    const firstRow = range.getRow();
-    const lastRow = range.getLastRow();
-    const firstCol = range.getColumn();
-    const lastCol = range.getLastColumn();
-
-    if (lastRow < PLANNING_FIRST_DATA_ROW) return false;
-    if (firstCol > PLANNING_PLAN_COL || lastCol < PLANNING_PLAN_COL) return false;
-
-    const sheet = range.getSheet();
-    const daysInMonth = getPlanningDaysInSelectedMonth_(sheet);
-    for (let row = Math.max(firstRow, PLANNING_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-      distributePlanningMonthPlan_(sheet, row, daysInMonth);
-      savePlanningRowField_(sheet, row, 'month_plan_qty', sheet.getRange(row, PLANNING_PLAN_COL).getValue());
-      savePlanningDayFields_(sheet, row, 1, PLANNING_DAY_COUNT);
+  function saveSelectedPlanningRange() {
+    const range = SpreadsheetApp.getActiveSpreadsheet().getActiveRange();
+    if (!range || range.getSheet().getName() !== PLANNING_SHEET || !syncPlanningBatchEdit_({range: range})) {
+      SpreadsheetApp.getActiveSpreadsheet().toast('Выберите ячейки плана или метрик начиная со строки 7.', 'Планирование', 10);
     }
-    return true;
   }
 
-  function syncPlanningDailyPlanEdit_(e) {
+  function syncPlanningBatchEdit_(e) {
     const range = e.range;
-    const firstRow = range.getRow();
-    const lastRow = range.getLastRow();
-    const firstCol = range.getColumn();
-    const lastCol = range.getLastColumn();
-    const firstDayCol = PLANNING_DAY_START_COL;
-    const lastDayCol = PLANNING_DAY_START_COL + PLANNING_DAY_COUNT - 1;
-
-    if (lastRow < PLANNING_FIRST_DATA_ROW) return false;
-    if (firstCol > lastDayCol || lastCol < firstDayCol) return false;
-    const sheet = range.getSheet();
-    for (let row = Math.max(firstRow, PLANNING_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-      // При ручной правке любого дня держим I как явную сумму всех дней,
-      // а не как формулу, чтобы состояние месяца было полностью DB-backed.
-      const monthPlanQty = sumPlanningDayValues_(sheet, row);
-      sheet.getRange(row, PLANNING_PLAN_COL).setValue(monthPlanQty);
-      // «Замораживаем» полное состояние строки в БД при правке любого дня:
-      //   - month_plan_qty = сумма J:AN
-      //   - day_01..day_31 — все 31 значение, чтобы дни, которые клиент НЕ
-      //     трогал, тоже сохранились как явный ручной ввод и при следующем
-      //     refresh (смена месяца / ночное обновление) НЕ пересчитывались
-      //     заново по advice_qty / month_plan / days.
-      savePlanningRowField_(sheet, row, 'month_plan_qty', monthPlanQty);
-      savePlanningDayFields_(sheet, row, 1, PLANNING_DAY_COUNT);
+    if (!rangeIntersects_(range, PLANNING_FIRST_DATA_ROW, PLANNING_PLAN_COL,
+        range.getLastRow(), PLANNING_EXTERNAL_ADS_COL)) return false;
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const firstRow = Math.max(range.getRow(), PLANNING_FIRST_DATA_ROW);
+    const rowCount = range.getLastRow() - firstRow + 1;
+    if (rowCount > PLANNING_BATCH_MAX_ROWS) {
+      ss.toast('Не сохранено: выделите не более 50 строк и используйте меню Prime seller для сохранения диапазона.', 'Планирование', 30);
+      return true;
     }
-    return true;
-  }
-
-  function syncPlanningManualMetricEdit_(e) {
-    const range = e.range;
-    const firstRow = range.getRow();
-    const lastRow = range.getLastRow();
-    const firstCol = range.getColumn();
-    const lastCol = range.getLastColumn();
-    const fieldByCol = {};
-    fieldByCol[PLANNING_AVG_CHECK_COL] = 'avg_check';
-    fieldByCol[PLANNING_BUYOUT_PCT_COL] = 'buyout_pct';
-    fieldByCol[PLANNING_INTERNAL_ADS_COL] = 'internal_ads';
-    fieldByCol[PLANNING_EXTERNAL_ADS_COL] = 'external_ads';
-
-    if (lastRow < PLANNING_FIRST_DATA_ROW) return false;
-    if (firstCol > PLANNING_EXTERNAL_ADS_COL || lastCol < PLANNING_AVG_CHECK_COL) return false;
-
-    const sheet = range.getSheet();
-    let handled = false;
-    if (firstCol <= PLANNING_COST_COL && lastCol >= PLANNING_COST_COL) {
-      restorePlanningCostFormulas_(sheet, Math.max(firstRow, PLANNING_FIRST_DATA_ROW), lastRow);
-      handled = true;
+    const lock = LockService.getDocumentLock();
+    let locked = false;
+    let saved = false;
+    let touchesPlan = false;
+    try {
+      locked = lock.tryLock(5000);
+      if (!locked) throw new Error('Другое сохранение ещё выполняется.');
+      if (!getApiConfig_()) throw new Error('Не настроено подключение к серверу.');
+      const sheet = range.getSheet();
+      const month = parsePlanningSelectorDate_(sheet);
+      if (!month) throw new Error('Выберите месяц и год.');
+      const firstCol = range.getColumn();
+      const lastCol = range.getLastColumn();
+      const touchesDays = firstCol < PLANNING_DAY_START_COL + PLANNING_DAY_COUNT && lastCol >= PLANNING_DAY_START_COL;
+      const touchesMonth = firstCol <= PLANNING_PLAN_COL && lastCol >= PLANNING_PLAN_COL;
+      touchesPlan = touchesDays || touchesMonth;
+      const identities = sheet.getRange(firstRow, 2, rowCount, 3).getDisplayValues();
+      const images = sheet.getRange(firstRow, 2, rowCount, 1).getFormulas();
+      const values = sheet.getRange(firstRow, PLANNING_PLAN_COL, rowCount,
+        PLANNING_EXTERNAL_ADS_COL - PLANNING_PLAN_COL + 1).getValues();
+      const fieldByCol = {41: 'avg_check', 43: 'buyout_pct', 44: 'internal_ads', 45: 'external_ads'};
+      const items = [];
+      const seen = {};
+      const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+      for (let idx = 0; idx < rowCount; idx += 1) {
+        const match = String(images[idx][0] || '').match(/catalog\/(\d+)\//) ||
+          String(images[idx][0] || '').match(/part\d+\/(\d+)\/images/);
+        const nmId = match ? match[1] : '';
+        const vendor = String(identities[idx][1] || '').trim();
+        const barcode = String(identities[idx][2] || '').trim();
+        if (!nmId && !vendor) throw new Error('В строке ' + (firstRow + idx) + ' нет товара. Выберите только строки товаров.');
+        const key = barcode ? nmId + '|barcode:' + barcode : nmId + '|vendor:' + vendor + '|size:';
+        if (seen[key]) throw new Error('Повтор товара в выбранных строках.');
+        seen[key] = true;
+        const row = values[idx];
+        if (touchesPlan) {
+          if (touchesDays) {
+            let total = 0;
+            for (let day = 1; day <= 31; day += 1) total += planningBatchNumber_(row[day]) || 0;
+            row[0] = planningBatchNumber_(Math.max(0, Math.round(total)));
+          } else {
+            const plan = Math.max(0, Math.round(planningBatchNumber_(row[0]) || 0));
+            row[0] = plan;
+            for (let day = 1; day <= 31; day += 1) {
+              row[day] = day <= daysInMonth ? Math.floor(plan / daysInMonth) + (day <= plan % daysInMonth ? 1 : 0) : '';
+            }
+          }
+          items.push({entity_key: key, field_key: 'month_plan_qty', value: row[0]});
+          for (let day = 1; day <= 31; day += 1) {
+            items.push({entity_key: key, field_key: 'day_' + String(day).padStart(2, '0'), value: planningBatchNumber_(row[day])});
+          }
+        }
+        Object.keys(fieldByCol).forEach((colKey) => {
+          const col = Number(colKey);
+          if (firstCol <= col && lastCol >= col) {
+            items.push({entity_key: key, field_key: fieldByCol[col], value: planningBatchNumber_(row[col - PLANNING_PLAN_COL])});
+          }
+        });
+      }
+      // Validate the entire edit before writing derived cells or making HTTP calls.
+      if (touchesPlan) {
+        const width = touchesDays ? 1 : 32;
+        sheet.getRange(firstRow, PLANNING_PLAN_COL, rowCount, width)
+          .setValues(values.map((row) => row.slice(0, width)));
+      }
+      if (firstCol <= PLANNING_COST_COL && lastCol >= PLANNING_COST_COL) {
+        restorePlanningCostFormulas_(sheet, firstRow, range.getLastRow());
+      }
+      if (!items.length) return true;
+      SpreadsheetApp.flush();
+      ss.toast('Сохранение...', 'Планирование', 10);
+      const result = postJsonApi_('/api/v1/sheets/manual-inputs/save-planning-batch', {
+        spreadsheet_id: ss.getId(), report_date: toDateKey_(month), items: items,
+      }, true);
+      if (!result || result.saved !== true || result.saved_count !== items.length) {
+        throw new Error('Нет подтверждения сервера.');
+      }
+      saved = true;
+      ss.toast('Сохранено: ' + rowCount + ' строк.', 'Планирование', 5);
+    } catch (error) {
+      ss.toast('Сохранение не подтверждено. ' + String(error.message || error).slice(0, 180) +
+        ' Повторите через меню Prime seller: «Сохранить выделенный диапазон планирования».', 'Планирование', 30);
+    } finally {
+      if (locked) lock.releaseLock();
     }
-    for (let row = Math.max(firstRow, PLANNING_FIRST_DATA_ROW); row <= lastRow; row += 1) {
-      for (let col = Math.max(firstCol, PLANNING_AVG_CHECK_COL); col <= Math.min(lastCol, PLANNING_EXTERNAL_ADS_COL); col += 1) {
-        const fieldKey = fieldByCol[col];
-        if (!fieldKey) continue;
-        savePlanningRowField_(sheet, row, fieldKey, sheet.getRange(row, col).getValue());
-        handled = true;
+    if (saved) {
+      try {
+        if (touchesPlan) refreshPlanFactFromApi_();
+        refreshClusterSheetFromApi_();
+      } catch (error) {
+        ss.toast('Данные сохранены, но обновить отчёты не удалось. Повторите обновление позже.', 'Планирование', 15);
       }
     }
-    return handled;
+    return true;
   }
+
+  function planningBatchNumber_(value) {
+    if (value === '' || value === null) return '';
+    if (typeof value !== 'number' || !isFinite(value)) throw new Error('План и метрики должны быть числами или пустыми ячейками.');
+    return value;
+  }
+
 
   function restorePlanningCostFormulas_(sheet, firstRow, lastRow) {
     const formulas = [];
@@ -676,50 +705,9 @@
     return '=IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=$C' + row + ';\'Мои товары\'!$O$4:$O<>""));"")';
   }
 
-  function savePlanningDayFields_(sheet, row, startDay, endDay) {
-    for (let day = startDay; day <= endDay; day += 1) {
-      const col = PLANNING_DAY_START_COL + day - 1;
-      savePlanningRowField_(sheet, row, 'day_' + String(day).padStart(2, '0'), sheet.getRange(row, col).getValue());
-    }
-  }
 
-  function savePlanningRowField_(sheet, row, fieldKey, value) {
-    const entityKey = getPlanningVariantKey_(sheet, row);
-    if (!entityKey) return false;
-    return saveManualValueToApi_(
-      PLANNING_VARIANT_ENTITY,
-      entityKey,
-      fieldKey,
-      getPlanningSelectedMonthStart_(sheet),
-      value
-    );
-  }
-
-  function getPlanningVariantKey_(sheet, row) {
-    const imageFormula = String(sheet.getRange(row, 2).getFormula() || '');
-    const nmMatch = imageFormula.match(/catalog\/(\d+)\//) || imageFormula.match(/part\d+\/(\d+)\/images/);
-    const nmId = nmMatch ? nmMatch[1] : '';
-    const vendor = String(sheet.getRange(row, 3).getDisplayValue()).trim();
-    const barcode = String(sheet.getRange(row, 4).getDisplayValue()).trim();
-    if (!nmId && !vendor) return '';
-    if (barcode) return nmId + '|barcode:' + barcode;
-    return nmId + '|vendor:' + vendor + '|size:';
-  }
-
-  /**
-  * One-shot sync of the entire Планирование sheet to the backend DB.
-  *
-  * Runs through every product row from PLANNING_FIRST_DATA_ROW to the
-  * last row that has a non-empty B-column (image formula) and pushes:
-  *   - 'month_plan_qty' (column I) to API
-  *   - 'day_01' .. 'day_31' (columns J..AN) to API
-  *   - 'avg_check', 'buyout_pct', 'internal_ads', 'external_ads'
-  *
-  * Use case: after the workbook was opened for the first time,
-  * triggers may not have caught individual edits, so the DB is missing
-  * planning data. This function reconciles the entire sheet with the
-  * DB in one batch.
-  */
+  // Whole-sheet recovery is subject to the same atomic 50-row limit.
+  // For larger sheets, select the affected ranges and use the menu instead.
   function syncPlanningSheetToDb() {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = ss.getSheetByName(PLANNING_SHEET);
@@ -741,102 +729,12 @@
       return;
     }
 
-    const monthStart = getPlanningSelectedMonthStart_(sheet);
-    let pushedRows = 0;
-    let skippedRows = 0;
-    let pushedFields = 0;
-
-    for (let row = PLANNING_FIRST_DATA_ROW; row <= lastRow; row += 1) {
-      const entityKey = getPlanningVariantKey_(sheet, row);
-      if (!entityKey) {
-        skippedRows += 1;
-        continue;
-      }
-
-      // 1) month_plan_qty (column I)
-      const monthPlanRaw = sheet.getRange(row, PLANNING_PLAN_COL).getValue();
-      if (monthPlanRaw !== '' && monthPlanRaw !== null) {
-        saveManualValueToApi_(
-          PLANNING_VARIANT_ENTITY,
-          entityKey,
-          'month_plan_qty',
-          monthStart,
-          monthPlanRaw
-        );
-        pushedFields += 1;
-      }
-
-      // 2) day_01 .. day_31 (columns J..AN)
-      for (let day = 1; day <= PLANNING_DAY_COUNT; day += 1) {
-        const col = PLANNING_DAY_START_COL + day - 1;
-        const dayValue = sheet.getRange(row, col).getValue();
-        if (dayValue === '' || dayValue === null) continue;
-        const fieldKey = 'day_' + String(day).padStart(2, '0');
-        saveManualValueToApi_(
-          PLANNING_VARIANT_ENTITY,
-          entityKey,
-          fieldKey,
-          monthStart,
-          dayValue
-        );
-        pushedFields += 1;
-      }
-
-      // 3) Per-row metrics (avg_check, buyout_pct, internal_ads, external_ads)
-      const fieldByCol = {};
-      fieldByCol[PLANNING_AVG_CHECK_COL] = 'avg_check';
-      fieldByCol[PLANNING_BUYOUT_PCT_COL] = 'buyout_pct';
-      fieldByCol[PLANNING_INTERNAL_ADS_COL] = 'internal_ads';
-      fieldByCol[PLANNING_EXTERNAL_ADS_COL] = 'external_ads';
-      for (const colStr in fieldByCol) {
-        const col = Number(colStr);
-        const value = sheet.getRange(row, col).getValue();
-        if (value === '' || value === null) continue;
-        saveManualValueToApi_(
-          PLANNING_VARIANT_ENTITY,
-          entityKey,
-          fieldByCol[col],
-          monthStart,
-          value
-        );
-        pushedFields += 1;
-      }
-
-      pushedRows += 1;
-    }
-
-
-    SpreadsheetApp.getUi().alert(
-      'Готово: синхронизировано ' + pushedRows + ' строк (' + pushedFields +
-      ' полей). Пропущено строк без идентификатора: ' + skippedRows + '.'
-    );
+    syncPlanningBatchEdit_({range: sheet.getRange(
+      PLANNING_FIRST_DATA_ROW, PLANNING_PLAN_COL,
+      lastRow - PLANNING_FIRST_DATA_ROW + 1, PLANNING_EXTERNAL_ADS_COL - PLANNING_PLAN_COL + 1
+    )});
   }
 
-  function distributePlanningMonthPlan_(sheet, row, daysInMonth) {
-    const rawPlan = sheet.getRange(row, PLANNING_PLAN_COL).getValue();
-    const plan = Math.max(0, Math.round(Number(rawPlan) || 0));
-    const activeDays = Math.max(1, Math.min(daysInMonth, PLANNING_DAY_COUNT));
-    const baseQty = Math.floor(plan / activeDays);
-    const remainder = plan % activeDays;
-    const dayValues = [];
-
-    for (let idx = 0; idx < PLANNING_DAY_COUNT; idx += 1) {
-      dayValues.push(idx < activeDays ? baseQty + (idx < remainder ? 1 : 0) : '');
-    }
-
-    sheet.getRange(row, PLANNING_DAY_START_COL, 1, PLANNING_DAY_COUNT).setValues([dayValues]);
-    sheet.getRange(row, PLANNING_PLAN_COL).setValue(plan);
-  }
-
-  function sumPlanningDayValues_(sheet, row) {
-    const values = sheet.getRange(row, PLANNING_DAY_START_COL, 1, PLANNING_DAY_COUNT).getValues()[0];
-    let total = 0;
-    values.forEach((value) => {
-      const numeric = Number(value);
-      if (!Number.isNaN(numeric) && value !== '' && value !== null) total += numeric;
-    });
-    return Math.max(0, Math.round(total));
-  }
 
   function getPlanningDaysInSelectedMonth_(sheet) {
     return new Date(
@@ -1381,12 +1279,12 @@
     }
   }
 
-  function postJsonApi_(path, payload) {
+  function postJsonApi_(path, payload, documentLockHeld) {
     const config = getApiConfig_();
     if (!config) return null;
 
     const lock = LockService.getDocumentLock();
-    lock.waitLock(30000);
+    if (!documentLockHeld) lock.waitLock(30000);
 
     let response;
     try {
@@ -1398,7 +1296,7 @@
         muteHttpExceptions: true,
       });
     } finally {
-      lock.releaseLock();
+      if (!documentLockHeld) lock.releaseLock();
     }
 
     const code = response.getResponseCode();

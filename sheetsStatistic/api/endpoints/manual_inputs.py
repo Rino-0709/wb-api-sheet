@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from sqlalchemy import select
 
 from api.deps import verify_sheet_api_key
@@ -28,6 +28,65 @@ class ManualInputSaveRequest(BaseModel):
 class ManualInputSaveResponse(BaseModel):
     saved: bool
     message: str
+
+
+PLANNING_FIELDS = {"month_plan_qty", "avg_check", "buyout_pct", "internal_ads", "external_ads"} | {
+    f"day_{day:02d}" for day in range(1, 32)
+}
+
+
+class PlanningBatchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    entity_key: str = Field(min_length=1, max_length=255)
+    field_key: str
+    value: float | str | None = None
+
+    @model_validator(mode="after")
+    def validate_field(self):
+        if self.field_key not in PLANNING_FIELDS:
+            raise ValueError("Unsupported planning field")
+        if isinstance(self.value, str) and self.value != "":
+            raise ValueError("Planning values must be numbers or blank")
+        return self
+
+
+class PlanningBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    spreadsheet_id: str = Field(min_length=1)
+    report_date: date
+    items: list[PlanningBatchItem] = Field(min_length=1, max_length=1800)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.report_date.day != 1:
+            raise ValueError("Planning date must be the first day of the month")
+        keys = [(item.entity_key, item.field_key) for item in self.items]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate planning field")
+        if len({item.entity_key for item in self.items}) > 50:
+            raise ValueError("At most 50 planning rows per request")
+        return self
+
+
+class PlanningBatchResponse(BaseModel):
+    saved: bool
+    saved_count: int
+
+
+@router.post("/save-planning-batch", response_model=PlanningBatchResponse,
+             dependencies=[Depends(verify_sheet_api_key)])
+async def save_planning_batch(body: PlanningBatchRequest) -> PlanningBatchResponse:
+    async with get_session() as session:
+        telegram_id = (await session.execute(
+            select(UserSheet.telegram_id).where(UserSheet.spreadsheet_id == body.spreadsheet_id)
+        )).scalar_one_or_none()
+    await ManualInputsDbService().save_planning_batch(
+        spreadsheet_id=body.spreadsheet_id,
+        report_date=body.report_date,
+        items=[item.model_dump() for item in body.items],
+        telegram_id=telegram_id,
+    )
+    return PlanningBatchResponse(saved=True, saved_count=len(body.items))
 
 
 class ManualInputLoadRequest(BaseModel):
