@@ -1358,7 +1358,7 @@ Plan-fact and pace forecast.
 - Ошибки HTTP: `400`, `401`, `403`, `404`, `405`, `410`, `413`, `415`, `422`, `429`, `500`, `503`.
 - `path.org_id!`: `{"type": "string", "description": "Opaque ID. Never derive authorization from its value.", "pattern": "^[a-z][a-z0-9_]{2,79}$"}`.
 
-Exactly one calendar month. Active published plan per cabinet; estimates distinctly tagged in metric definitions.
+Inclusive arbitrary date range within AnalyticsQuery limits, including partial and multiple months. Use the active published plan for each cabinet and month and sum only intersecting days. Plan and fact use identical dates; missing plans and incomplete facts are reported through metric status and coverage, never synthesized as zero. Estimates are distinctly tagged in metric definitions.
 
 #### `POST /api/web/v1/organizations/{org_id}/cabinets/{cabinet_id}/unit-economics/calculate`
 

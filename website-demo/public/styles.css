@@ -2034,3 +2034,163 @@ dialog.wide {
     padding: 8px;
   }
 }
+.range-trigger {
+  justify-content: flex-start;
+  font-variant-numeric: tabular-nums;
+}
+.heat-period {
+  grid-column: span 2;
+}
+.range-dialog {
+  width: 740px;
+  padding: 24px;
+}
+.calendar-limits,
+.calendar-hint {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.calendar-hint {
+  margin: 14px 0;
+  color: var(--muted);
+  min-height: 38px;
+}
+.calendar-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+}
+.calendar-toolbar .field {
+  flex: 1;
+  max-width: 240px;
+}
+.calendar-months {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.calendar-months:has(> :only-child) {
+  grid-template-columns: minmax(0, 360px);
+  justify-content: center;
+}
+.calendar-month h3 {
+  text-transform: capitalize;
+  font-size: 15px;
+  margin-bottom: 16px;
+}
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  row-gap: 5px;
+}
+.calendar-grid .weekday {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  padding-bottom: 10px;
+}
+.calendar-grid button {
+  min-height: 38px;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.calendar-grid button:hover:not(:disabled) {
+  outline: 1px solid #285e47;
+  outline-offset: -1px;
+}
+.calendar-grid button.in-range {
+  background: #e0edcb;
+  border-radius: 0;
+}
+.calendar-grid button.range-edge {
+  background: #23593f;
+  color: #fff;
+  border-radius: 6px;
+  font-weight: 700;
+}
+.calendar-grid button.range-preview {
+  box-shadow: inset 0 -2px #82a76b;
+}
+.calendar-grid button:focus-visible {
+  outline: 2px solid #d79328;
+  outline-offset: -2px;
+}
+.calendar-grid button:disabled {
+  color: #b9c0b9;
+  cursor: not-allowed;
+  background: #f8f9f7;
+}
+.calendar-toolbar button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.calendar-manual {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 12px;
+  padding: 18px 0;
+  margin-top: 14px;
+  border-top: 1px solid #e1e8dd;
+}
+.calendar-manual input {
+  width: 100%;
+  min-width: 0;
+}
+.calendar-footer {
+  position: sticky;
+  bottom: -24px;
+  background: #fff;
+  border-top: 1px solid #e1e8dd;
+  padding: 14px 0 4px;
+}
+#range-summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: #28563c;
+}
+.calendar-footer .form-actions {
+  margin-top: 12px;
+}
+.calendar-footer button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.plan-grid input[aria-invalid='true'] {
+  outline: 2px solid #b65142;
+  background: #fff4ef;
+}
+#view:has(.plan-grid) > .card + .card {
+  margin-top: 20px;
+}
+@media (max-width: 700px) {
+  .range-dialog {
+    padding: 18px;
+  }
+  .calendar-months {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .calendar-grid button {
+    min-height: 40px;
+  }
+  .calendar-manual {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .calendar-manual .btn {
+    grid-column: 1 / -1;
+  }
+  .calendar-footer {
+    bottom: -18px;
+  }
+  .heat-period {
+    grid-column: 1 / -1;
+  }
+  .filterbar > .range-trigger {
+    width: 100%;
+  }
+}

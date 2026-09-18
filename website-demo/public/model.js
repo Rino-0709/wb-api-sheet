@@ -1,5 +1,7 @@
 export const STORAGE_KEY = 'prime-seller-demo-v1';
 export const TODAY = '2026-09-18';
+export const DEMO_START = '2026-08-01';
+export const PLAN_END = '2026-09-30';
 export const CABINETS = [
   { id: 'nord', name: 'NORD · одежда', short: 'NORD' },
   { id: 'forma', name: 'FORMA · дом', short: 'FORMA' },
@@ -270,7 +272,7 @@ export function createDemo() {
       { name: 'Мария Волкова', role: 'Аналитик', initials: 'МВ' },
       { name: 'Елена Петрова', role: 'Финансист', initials: 'ЕП' },
     ],
-    settings: { ai: false, closed: false },
+    settings: { ai: false, closedMonths: {} },
     notes: [],
     aiHistory: [],
   };
@@ -304,6 +306,8 @@ export function restoreDemo(raw) {
     delete value.settings.digest;
     delete value.settings.autoRenew;
     delete value.settings.plan;
+    value.settings.closedMonths ||= value.settings.closed ? { '2026-08': true } : {};
+    delete value.settings.closed;
     return value;
   } catch {
     return createDemo();
@@ -319,6 +323,54 @@ export function dateList(period) {
   )
     result.push(date.toISOString().slice(0, 10));
   return result;
+}
+
+export function isDateKey(value) {
+  const time = new Date(`${value}T12:00:00Z`);
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value || '') &&
+    Number.isFinite(time.getTime()) &&
+    time.toISOString().slice(0, 10) === value
+  );
+}
+export function shiftDate(value, days) {
+  const time = new Date(`${value}T12:00:00Z`);
+  time.setUTCDate(time.getUTCDate() + days);
+  return time.toISOString().slice(0, 10);
+}
+export function normalizePeriod(input = {}, max = TODAY) {
+  const clamp = (v, fallback) =>
+    isDateKey(v) ? (v < DEMO_START ? DEMO_START : v > max ? max : v) : fallback;
+  const dates = [clamp(input.from, PERIODS.month.from), clamp(input.to, PERIODS.month.to)].sort();
+  const [from, to] = dates;
+  return {
+    from,
+    to,
+    days: Math.round((new Date(to) - new Date(from)) / 86400000) + 1,
+    label: `${from.split('-').reverse().join('.')} – ${to.split('-').reverse().join('.')}`,
+  };
+}
+export function previousPeriod(period) {
+  return { from: shiftDate(period.from, -period.days), to: shiftDate(period.from, -1) };
+}
+export function monthPeriods(period) {
+  return [...new Set(dateList(period).map((d) => d.slice(0, 7)))].map((month) => {
+    const [year, number] = month.split('-').map(Number);
+    const days = new Date(Date.UTC(year, number, 0)).getUTCDate();
+    const start = `${month}-01`,
+      end = `${month}-${days}`;
+    return {
+      month,
+      days,
+      from: period.from > start ? period.from : start,
+      to: period.to < end ? period.to : end,
+      label: new Date(`${start}T12:00:00Z`).toLocaleDateString('ru-RU', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }),
+    };
+  });
 }
 
 export function productMetrics(product, period = PERIODS.month) {
@@ -377,15 +429,7 @@ export function report(state, cabinet, period) {
 
 export function heatmapFilters(state, cabinet, input = {}) {
   const catalog = selectedProducts(state, cabinet);
-  const validDate = (v) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(v || '') &&
-    v >= '2026-08-01' &&
-    v <= TODAY &&
-    Number.isFinite(new Date(`${v}T12:00:00Z`).getTime()) &&
-    new Date(`${v}T12:00:00Z`).toISOString().slice(0, 10) === v;
-  const from = validDate(input.from) ? input.from : PERIODS.month.from;
-  const to =
-    validDate(input.to) && input.to >= from ? input.to : from > PERIODS.month.to ? from : PERIODS.month.to;
+  const { from, to } = normalizePeriod(input);
   const brands = [...new Set(catalog.map((p) => p.brand))].sort();
   const categories = [...new Set(catalog.map((p) => p.category))].sort();
   const brand = brands.includes(input.brand) ? input.brand : '';
@@ -450,13 +494,24 @@ export function distributePlan(total, count = 30) {
     throw new Error('Некорректный план');
   return Array.from({ length: count }, (_, i) => Math.floor(total / count) + (i < total % count ? 1 : 0));
 }
-export function getPlan(state, product) {
+export function planKey(productId, month = '2026-09') {
+  return month === '2026-09' ? productId : `${month}:${productId}`;
+}
+export function getPlan(state, product, month = '2026-09') {
+  const [year, number] = month.split('-').map(Number);
+  const count = new Date(Date.UTC(year, number, 0)).getUTCDate();
   return (
-    state.plans[product.id] || {
+    state.plans[planKey(product.id, month)] || {
       total: product.demand * 36,
-      days: distributePlan(product.demand * 36),
+      days: distributePlan(product.demand * 36, count),
       status: 'draft',
     }
+  );
+}
+export function planForPeriod(state, product, period) {
+  return dateList(period).reduce(
+    (sum, day) => sum + getPlan(state, product, day.slice(0, 7)).days[Number(day.slice(-2)) - 1],
+    0,
   );
 }
 export function unitResult({ price, cost, commission, buyout, logistics, ads }) {

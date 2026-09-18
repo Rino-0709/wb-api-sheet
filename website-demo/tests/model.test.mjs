@@ -13,6 +13,14 @@ import {
   csv,
   heatmapFilters,
   heatmapReport,
+  normalizePeriod,
+  previousPeriod,
+  monthPeriods,
+  planKey,
+  getPlan,
+  planForPeriod,
+  dateList,
+  PLAN_END,
 } from '../public/model.js';
 import { SECTIONS, VIEW } from '../public/views.js';
 
@@ -150,7 +158,8 @@ test('heatmap aggregates actual selected dates and products without losing order
 test('invalid URL dates are bounded and old local edits survive brand migration', () => {
   for (const from of ['bad', '2026-08-99', '2026-09-31', '2026-07-01', '9999-01-01']) {
     const f = heatmapFilters(createDemo(), 'all', { from, to: '2026-08-01' });
-    assert.equal(f.from, PERIODS.month.from);
+    assert.ok(f.from >= '2026-08-01');
+    assert.ok(f.to <= '2026-09-18');
     assert.ok(f.to >= f.from);
   }
   const old = createDemo();
@@ -168,6 +177,56 @@ test('invalid URL dates are bounded and old local edits survive brand migration'
 test('removed sections are not exposed through navigation or overview', () => {
   assert.equal(SECTIONS.length, 11);
   assert.ok(!SECTIONS.some((s) => ['tasks', 'subscription'].includes(s.id)));
+});
+
+test('range endpoints are order independent, inclusive, bounded and comparable', () => {
+  const forward = normalizePeriod({ from: '2026-08-29', to: '2026-09-03' });
+  assert.deepEqual(normalizePeriod({ from: '2026-09-03', to: '2026-08-29' }), forward);
+  assert.equal(forward.days, 6);
+  assert.equal(dateList(forward).length, 6);
+  assert.equal(normalizePeriod({ from: '2026-09-18', to: '2026-09-18' }).days, 1);
+  assert.deepEqual(previousPeriod(forward), { from: '2026-08-23', to: '2026-08-28' });
+  assert.deepEqual(
+    monthPeriods(forward).map((m) => [m.month, m.days, m.from, m.to]),
+    [
+      ['2026-08', 31, '2026-08-29', '2026-08-31'],
+      ['2026-09', 30, '2026-09-01', '2026-09-03'],
+    ],
+  );
+  assert.equal(normalizePeriod({ from: '2026-09-01', to: PLAN_END }).to, '2026-09-18');
+  assert.equal(normalizePeriod({ from: '2026-09-01', to: PLAN_END }, PLAN_END).days, 30);
+});
+
+test('monthly plans are isolated and plan-fact sums only days in the selected range', () => {
+  const state = createDemo(),
+    p = state.products[0];
+  const august = getPlan(state, p, '2026-08'),
+    september = getPlan(state, p, '2026-09');
+  assert.equal(august.days.length, 31);
+  assert.equal(september.days.length, 30);
+  state.plans[planKey(p.id, '2026-08')] = { total: 3100, days: distributePlan(3100, 31), status: 'draft' };
+  state.plans[planKey(p.id, '2026-09')] = { total: 6000, days: distributePlan(6000, 30), status: 'draft' };
+  assert.equal(planForPeriod(state, p, { from: '2026-08-29', to: '2026-09-03' }), 900);
+  assert.equal(getPlan(state, p).total, 6000);
+  assert.equal(planForPeriod(state, p, { from: '2026-08-31', to: '2026-08-31' }), 100);
+});
+
+test('calendar date arithmetic handles leap days and year boundaries', () => {
+  assert.deepEqual(dateList({ from: '2024-02-28', to: '2024-03-01' }), [
+    '2024-02-28',
+    '2024-02-29',
+    '2024-03-01',
+  ]);
+  assert.deepEqual(
+    monthPeriods({ from: '2026-12-31', to: '2027-01-02' }).map((m) => [m.month, m.days]),
+    [
+      ['2026-12', 31],
+      ['2027-01', 31],
+    ],
+  );
+  const state = createDemo();
+  assert.equal(getPlan(state, state.products[0], '2024-02').days.length, 29);
+  assert.equal(getPlan(state, state.products[0], '2025-02').days.length, 28);
 });
 test('all tabs render for both cabinets and empty search results', () => {
   const state = createDemo();

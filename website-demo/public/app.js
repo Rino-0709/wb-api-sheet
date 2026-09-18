@@ -13,6 +13,13 @@ import {
   unitResult,
   csv,
   heatmapFilters,
+  DEMO_START,
+  PLAN_END,
+  normalizePeriod,
+  previousPeriod,
+  monthPeriods,
+  planKey,
+  planForPeriod,
 } from './model.js';
 import {
   esc,
@@ -34,6 +41,7 @@ import {
   note,
 } from './ui.js';
 import { SECTIONS, VIEW, unitMarkup } from './views.js';
+import { openRangePicker } from './calendar.js';
 
 let state;
 try {
@@ -42,7 +50,6 @@ try {
   state = createDemo();
 }
 let cabinet = 'all',
-  period = 'month',
   query = '',
   section = 'overview',
   tab = '',
@@ -50,6 +57,9 @@ let cabinet = 'all',
   sortDesc = true,
   chartMode = 'amount';
 let heatFilters = {};
+let focusRangeAfterNavigation = false;
+let selectedRange = normalizePeriod(PERIODS.month);
+const rangeMax = () => (section === 'planning' && ['plans', 'scenarios'].includes(tab) ? PLAN_END : TODAY);
 let toastTimer,
   drawerProduct,
   drawerTab = 'Динамика',
@@ -75,13 +85,8 @@ function save(message) {
   }
 }
 function context() {
-  const dateRange = PERIODS[period];
-  const comparison =
-    period === 'week'
-      ? { from: '2026-09-05', to: '2026-09-11' }
-      : period === 'august'
-        ? { from: '2026-07-01', to: '2026-07-31' }
-        : { from: '2026-08-01', to: '2026-08-18' };
+  const dateRange = selectedRange;
+  const comparison = previousPeriod(dateRange);
   const rows = report(state, cabinet, dateRange)
     .filter(
       (p) =>
@@ -89,7 +94,10 @@ function context() {
     )
     .sort((a, b) => (sortDesc ? b.amount - a.amount : a.amount - b.amount));
   const ids = new Set(rows.map((p) => p.id));
-  const previous = sumMetrics(report(state, cabinet, comparison).filter((p) => ids.has(p.id)));
+  const comparisonAvailable = comparison.from >= DEMO_START;
+  const previous = sumMetrics(
+    comparisonAvailable ? report(state, cabinet, comparison).filter((p) => ids.has(p.id)) : [],
+  );
   return {
     state,
     cabinet,
@@ -102,15 +110,15 @@ function context() {
     rows,
     total: sumMetrics(rows),
     previous,
+    comparisonAvailable,
   };
 }
 function hashURL(route) {
-  const params = new URLSearchParams({ cabinet, period });
+  const params = new URLSearchParams({ cabinet, from: selectedRange.from, to: selectedRange.to });
   if (query) params.set('q', query);
   if (route === 'analytics/heatmap') {
     const filters = heatmapFilters(state, cabinet, heatFilters);
-    for (const key of ['from', 'to', 'brand', 'category', 'sku'])
-      if (filters[key]) params.set(key, filters[key]);
+    for (const key of ['brand', 'category', 'sku']) if (filters[key]) params.set(key, filters[key]);
   }
   return `#${route}?${params}`;
 }
@@ -125,17 +133,23 @@ function readRoute() {
     cabinet = ['all', ...CABINETS.map((b) => b.id)].includes(params.get('cabinet'))
       ? params.get('cabinet')
       : 'all';
-  if (params.has('period'))
-    period = Object.hasOwn(PERIODS, params.get('period')) ? params.get('period') : 'month';
+
   if (params.has('q')) query = params.get('q').slice(0, 100);
   section = SECTIONS.some((s) => s.id === parts[0]) ? parts[0] : 'overview';
   if (!['overview', 'analytics', 'products', 'marketing', 'stocks', 'planning', 'ai'].includes(section))
     query = '';
   const tabs = SECTIONS.find((s) => s.id === section).tabs;
   tab = tabs.some((t) => t[0] === parts[1]) ? parts[1] : tabs[0]?.[0] || '';
+  const requested =
+    params.has('from') || params.has('to')
+      ? Object.fromEntries(params)
+      : params.has('period')
+        ? PERIODS[params.get('period')] || PERIODS.month
+        : selectedRange;
+  selectedRange = normalizePeriod(requested, rangeMax());
   if (section === 'analytics' && tab === 'heatmap') {
     query = '';
-    heatFilters = heatmapFilters(state, cabinet, Object.fromEntries(params));
+    heatFilters = heatmapFilters(state, cabinet, { ...Object.fromEntries(params), ...selectedRange });
   }
   history.replaceState(null, '', hashURL(section + (tab ? `/${tab}` : '')));
 }
@@ -171,16 +185,20 @@ function render() {
       ? `<div class="filterbar"><label class="filter-control">${icon('warehouse')}<select id="cabinet-filter" aria-label="Кабинет"><option value="all">Все кабинеты · 2</option>${CABINETS.map((b) => `<option value="${b.id}" ${cabinet === b.id ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>${
           isHeat
             ? ''
-            : `<label class="filter-control">${icon('calendar')}<select id="period-filter" aria-label="Период">${Object.entries(
-                PERIODS,
+            : button(
+                selectedRange.label,
+                'date-range',
+                'calendar',
+                'range-trigger',
+                'id="period-filter" aria-haspopup="dialog"',
               )
-                .map(
-                  ([id, p]) => `<option value="${id}" ${period === id ? 'selected' : ''}>${p.label}</option>`,
-                )
-                .join('')}</select></label>`
         }${query ? button(`Поиск: ${query}`, 'clear-search', 'close', 'small') : ''}<span class="sync-status"><i class="dot"></i>Синтетические данные · без подключения к WB</span></div>`
       : ''
   }${s.tabs.length ? `<nav class="tabs" aria-label="Вкладки раздела">${s.tabs.map(([id, name]) => `<a href="${hashURL(`${section}/${id}`)}" ${tab === id ? 'aria-current="page"' : ''} class="${tab === id ? 'active' : ''}">${name}</a>`).join('')}</nav>` : ''}<div id="view" class="view-enter">${VIEW[section](c)}</div><footer class="bottom-note"><span>PRIME SELLER · КОНЦЕПТ 01 · СЕНТЯБРЬ 2026</span><span>Только тестовые данные. Изменения сохраняются в этом браузере.</span></footer></main></div>`;
+  if (focusRangeAfterNavigation) {
+    document.querySelector('[data-action="date-range"]')?.focus({ preventScroll: true });
+    focusRangeAfterNavigation = false;
+  }
 }
 
 function modal(title, body, { drawer = false, wide = false } = {}) {
@@ -232,7 +250,7 @@ function openProduct(id, active = 'Динамика') {
   if (!source) return;
   drawerProduct = id;
   drawerTab = active;
-  const p = productMetrics(source, PERIODS[period]);
+  const p = productMetrics(source, selectedRange);
   let body = '';
   if (active === 'Динамика')
     body =
@@ -274,10 +292,18 @@ function openProduct(id, active = 'Динамика') {
   if (active === 'План')
     body =
       table(
-        ['Сентябрь 2026', 'Значение'],
+        ['Выбранный период', 'Значение'],
         [
-          ['Месячный план', `${getPlan(state, p).total} шт.`],
-          ['Статус', getPlan(state, p).status === 'published' ? 'Опубликован в демо' : 'Черновик'],
+          ['План за выбранные дни', `${planForPeriod(state, p, selectedRange)} шт.`],
+          [
+            'Месяцы',
+            monthPeriods(selectedRange)
+              .map(
+                (m) =>
+                  `${m.label}: ${getPlan(state, p, m.month).status === 'published' ? 'опубликован' : 'черновик'}`,
+              )
+              .join('; '),
+          ],
         ],
       ) + button('Перейти к плану', 'go', 'arrow', 'section-gap', 'data-value="planning/plans"');
   if (active === 'События')
@@ -347,12 +373,32 @@ document.addEventListener('click', (event) => {
   const b = event.target.closest('[data-action]');
   if (!b) return;
   const { action, id, value } = b.dataset;
+  if (action === 'date-range') {
+    const heatForm = document.querySelector('#heat-filters');
+    const pending = heatForm ? Object.fromEntries(new FormData(heatForm)) : heatFilters;
+    openRangePicker({
+      value: selectedRange,
+      min: DEMO_START,
+      max: rangeMax(),
+      onApply: (range) => {
+        focusRangeAfterNavigation = true;
+        selectedRange = range;
+        if (section === 'analytics' && tab === 'heatmap')
+          heatFilters = heatmapFilters(state, cabinet, { ...pending, ...range });
+        const url = hashURL(section + (tab ? '/' + tab : ''));
+        if (location.hash === url) render();
+        else location.hash = url;
+      },
+    });
+    return;
+  }
   if (action === 'login-demo' || action === 'login-step') {
     loginDemo(action === 'login-demo' ? 'start' : value);
     return;
   }
   if (action === 'heat-reset') {
     heatFilters = {};
+    selectedRange = normalizePeriod(PERIODS.month);
     query = '';
     navigate('analytics/heatmap');
     render();
@@ -457,7 +503,7 @@ document.addEventListener('click', (event) => {
         field(
           'date',
           'Дата платежа',
-          PERIODS[period].to,
+          selectedRange.to,
           'date',
           'min="2026-08-01" max="2026-09-18" required',
         ) +
@@ -504,15 +550,16 @@ document.addEventListener('click', (event) => {
   if (action === 'publish-plan') {
     confirmation(
       'Опубликовать демо-план?',
-      'Планы товаров текущего фильтра будут отмечены опубликованными. В Google-таблицу ничего не отправляется.',
+      `Месяц ${b.dataset.month}: планы товаров текущего фильтра будут отмечены опубликованными. В Google-таблицу ничего не отправляется.`,
       'publish-plan',
+      b.dataset.month,
     );
     return;
   }
   if (action === 'scenario') {
     confirmation(
       'Заменить черновик выбранных товаров?',
-      'Планы товаров текущего фильтра будут распределены заново по 30 дням. Изменятся только локальные тестовые значения.',
+      'Полные месячные планы текущего диапазона будут распределены заново, включая невидимые дни. Изменятся только локальные тестовые значения.',
       'scenario',
       value,
     );
@@ -562,9 +609,10 @@ document.addEventListener('click', (event) => {
   }
   if (action === 'close-period') {
     confirmation(
-      state.settings.closed ? 'Переоткрыть демо-период?' : 'Закрыть демо-период?',
-      'Это только демонстрация статуса за август. Реальные финансовые данные не используются и не проверяются.',
+      state.settings.closedMonths[b.dataset.month] ? 'Переоткрыть демо-период?' : 'Закрыть демо-период?',
+      `Демонстрация статуса месяца ${b.dataset.month}. Реальные финансовые данные не используются и не проверяются.`,
       'close-period',
+      b.dataset.month,
     );
     return;
   }
@@ -585,7 +633,7 @@ document.addEventListener('click', (event) => {
       );
     else
       rows = [
-        ['ДЕМО · вымышленные данные', PERIODS[period].label],
+        ['ДЕМО · вымышленные данные', selectedRange.label],
         ['Товар', 'Заказы, ₽', 'Выкупы, ₽', 'Маржинальный результат, ₽'],
         ...context().rows.map((p) => [p.name, p.amount, p.revenue, p.profit]),
       ];
@@ -604,13 +652,13 @@ document.addEventListener('click', (event) => {
       state = createDemo();
       query = '';
       cabinet = 'all';
-      period = 'month';
+      selectedRange = normalizePeriod(PERIODS.month);
       heatFilters = {};
     }
     if (kind === 'post-operation' || kind === 'reverse-operation') {
       const o = state.operations.find((o) => o.id === id);
-      if (o && state.settings.closed && o.date.startsWith('2026-08')) {
-        toast('Август закрыт в демо. Сначала переоткройте период в сверке.');
+      if (o && state.settings.closedMonths[o.date.slice(0, 7)]) {
+        toast('Месяц операции закрыт в демо. Сначала переоткройте его в сверке.');
         closeModal();
         return;
       }
@@ -620,14 +668,21 @@ document.addEventListener('click', (event) => {
       const s = state.supplies.find((s) => s.id === id);
       if (s) s.status = 'confirmed';
     }
-    if (kind === 'publish-plan')
-      for (const p of context().rows) state.plans[p.id] = { ...getPlan(state, p), status: 'published' };
+    if (kind === 'publish-plan' && monthPeriods(selectedRange).some((m) => m.month === id))
+      for (const p of context().rows)
+        state.plans[planKey(p.id, id)] = { ...getPlan(state, p, id), status: 'published' };
     if (kind === 'scenario')
-      for (const p of context().rows) {
-        const total = Math.round(p.demand * 36 * Number(id));
-        state.plans[p.id] = { total, days: distributePlan(total), status: 'draft' };
-      }
-    if (kind === 'close-period') state.settings.closed = !state.settings.closed;
+      for (const m of monthPeriods(selectedRange))
+        for (const p of context().rows) {
+          const total = Math.round(p.demand * 36 * Number(id));
+          state.plans[planKey(p.id, m.month)] = {
+            total,
+            days: distributePlan(total, m.days),
+            status: 'draft',
+          };
+        }
+    if (kind === 'close-period' && /^2026-08$/.test(id))
+      state.settings.closedMonths[id] = !state.settings.closedMonths[id];
     save('Изменения сохранены только в демо');
     closeModal();
     render();
@@ -635,6 +690,23 @@ document.addEventListener('click', (event) => {
     if (kind === 'reset') navigate('overview');
   }
 });
+
+function updatePlanCells(product, month, redistribute) {
+  const plan = getPlan(state, product, month);
+  document.querySelectorAll(`.plan-grid [data-month="${month}"]`).forEach((node) => {
+    if (node.dataset.planTotal === product.id && node.value !== String(plan.total)) node.value = plan.total;
+    if (redistribute && node.dataset.planDay === product.id) {
+      if (node.value !== String(plan.days[Number(node.dataset.day)]))
+        node.value = plan.days[Number(node.dataset.day)];
+      node.removeAttribute('aria-invalid');
+    }
+    if (node.dataset.planStatus === product.id) node.innerHTML = badge('Черновик', 'orange');
+    if (node.dataset.planRange === product.id) {
+      const range = monthPeriods(selectedRange).find((m) => m.month === month);
+      node.textContent = num(planForPeriod(state, product, range));
+    }
+  });
+}
 
 document.addEventListener('change', (event) => {
   const el = event.target;
@@ -659,11 +731,6 @@ document.addEventListener('change', (event) => {
     navigate(`${section}/${tab}`);
     return;
   }
-  if (el.id === 'period-filter') {
-    period = el.value;
-    navigate(`${section}/${tab}`);
-    return;
-  }
   if (el.id === 'global-search') {
     query = el.value.trim();
     navigate(
@@ -673,7 +740,38 @@ document.addEventListener('change', (event) => {
     );
     return;
   }
-  if (el.dataset.cost || el.dataset.stock || el.dataset.planTotal || el.dataset.planDay) {
+  if (el.dataset.planTotal || el.dataset.planDay) {
+    const id = el.dataset.planTotal || el.dataset.planDay,
+      month = el.dataset.month;
+    const p = state.products.find((p) => p.id === id);
+    if (!p) return;
+    const plan = structuredClone(getPlan(state, p, month));
+    const n = Number(el.value);
+    if (!el.value.trim() || !el.checkValidity() || !Number.isSafeInteger(n) || n < 0) {
+      el.setAttribute('aria-invalid', 'true');
+      toast('Не сохранено: введите допустимое целое неотрицательное число.');
+      return;
+    }
+    if (el.dataset.planTotal) {
+      plan.total = n;
+      plan.days = distributePlan(n, plan.days.length);
+    } else {
+      plan.days[Number(el.dataset.day)] = n;
+      plan.total = plan.days.reduce((sum, v) => sum + v, 0);
+      if (plan.total > 10000000) {
+        el.setAttribute('aria-invalid', 'true');
+        toast('Не сохранено: месячный план не более 10 000 000.');
+        return;
+      }
+    }
+    plan.status = 'draft';
+    state.plans[planKey(id, month)] = plan;
+    el.removeAttribute('aria-invalid');
+    save('План сохранён в демо');
+    updatePlanCells(p, month, !!el.dataset.planTotal);
+    return;
+  }
+  if (el.dataset.cost || el.dataset.stock) {
     const n = Number(el.value);
     if (!el.value.trim() || !el.checkValidity() || !Number.isFinite(n) || n < 0) {
       toast('Введите допустимое неотрицательное число');
@@ -688,14 +786,6 @@ document.addEventListener('change', (event) => {
       state.notes.unshift({ product: id, date: TODAY, text: `Себестоимость изменена в демо на ${money(n)}` });
     }
     if (el.dataset.stock) p.own = n;
-    if (el.dataset.planTotal) state.plans[id] = { total: n, days: distributePlan(n), status: 'draft' };
-    if (el.dataset.planDay) {
-      const plan = structuredClone(getPlan(state, p));
-      plan.days[Number(el.dataset.day)] = n;
-      plan.total = plan.days.reduce((s, n) => s + n, 0);
-      plan.status = 'draft';
-      state.plans[id] = plan;
-    }
     const scroll = document.querySelector('.table-wrap')?.scrollLeft || 0;
     save('Тестовые данные сохранены');
     render();
@@ -704,6 +794,11 @@ document.addEventListener('change', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.target.dataset.planTotal || event.target.dataset.planDay)) {
+    event.preventDefault();
+    event.target.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
   if (event.key === 'Enter' && event.target.id === 'global-search') {
     event.preventDefault();
     query = event.target.value.trim();
@@ -718,11 +813,7 @@ document.addEventListener('submit', (event) => {
   if (!f.reportValidity()) return;
   const data = Object.fromEntries(new FormData(f));
   if (f.id === 'heat-filters') {
-    if (data.from > data.to) {
-      f.querySelector('.form-error').textContent = 'Дата начала не может быть позже даты окончания.';
-      return;
-    }
-    heatFilters = heatmapFilters(state, cabinet, data);
+    heatFilters = heatmapFilters(state, cabinet, { ...data, ...selectedRange });
     navigate('analytics/heatmap');
     render();
     return;

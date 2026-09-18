@@ -1,13 +1,15 @@
 import {
   CABINETS,
-  PERIODS,
   TODAY,
-  productMetrics,
   getPlan,
   sumMetrics,
   cashflow,
   unitResult,
   heatmapReport,
+  dateList,
+  monthPeriods,
+  planForPeriod,
+  normalizePeriod,
 } from './model.js';
 import {
   esc,
@@ -156,7 +158,7 @@ export const SECTIONS = [
 
 const cabinetName = (id) => CABINETS.find((c) => c.id === id)?.short || 'Все кабинеты';
 const link = (label, route) => `<a class="btn small ghost" href="#${route}">${label}${icon('arrow')}</a>`;
-const delta = (a, b) => (b ? (a - b) / b : 0);
+const delta = (a, b) => (b ? (a - b) / b : null);
 function stats(c) {
   return `<div class="stats">${stat('Заказы, ₽', money(c.total.amount), delta(c.total.amount, c.previous.amount), 'box')}${stat('Выкупы, ₽', money(c.total.revenue), delta(c.total.revenue, c.previous.revenue), 'wallet')}${stat('Рекламные расходы', money(c.total.ads), delta(c.total.ads, c.previous.ads), 'megaphone')}${stat('Маржинальный результат', money(c.total.profit), delta(c.total.profit, c.previous.profit), 'chart', 'featured')}</div>`;
 }
@@ -190,7 +192,7 @@ function dynamicChart(c) {
   return card(
     'Динамика продаж',
     'По дням · выбранный период',
-    `<div class="card-body"><div class="chart-summary"><strong>${money(c.total[key])}</strong>${badge(`${c.total.orders ? pct(delta(c.total[key], c.previous[key])) : '0%'} к сравнению`)}</div>${chart(
+    `<div class="card-body"><div class="chart-summary"><strong>${money(c.total[key])}</strong>${badge(`${c.previous[key] ? pct(delta(c.total[key], c.previous[key])) + ' к предыдущему периоду' : 'Нет полного периода для сравнения'}`)}</div>${chart(
       days.map((d) => d.value),
       days.map((d) => date(d.date)),
     )}<div class="legend"><span><i></i>${key === 'amount' ? 'Сумма заказов' : 'Сумма выкупов'}</span><span>Наведите на точку для деталей</span></div></div>`,
@@ -211,7 +213,7 @@ function attention(c) {
               .join(', '),
           )
         : 'Запаса достаточно по всем товарам'
-    }</p><a href="#stocks/recommendations">К поставкам ${icon('arrow')}</a></div></div><div class="attention"><span class="attention-icon">${icon('megaphone')}</span><div><strong>Проверить рекламную нагрузку</strong><p>Сравните ДРР товаров с ориентиром 15%.</p><a href="#marketing/drr">Посмотреть ДРР ${icon('arrow')}</a></div></div><div class="attention"><span class="attention-icon green">${icon('calendar')}</span><div><strong>Сентябрь идёт по плану?</strong><p>Сопоставьте факт и ожидаемый темп продаж.</p><a href="#planning/plan-fact">Открыть план-факт ${icon('arrow')}</a></div></div></div>`,
+    }</p><a href="#stocks/recommendations">К поставкам ${icon('arrow')}</a></div></div><div class="attention"><span class="attention-icon">${icon('megaphone')}</span><div><strong>Проверить рекламную нагрузку</strong><p>Сравните ДРР товаров с ориентиром 15%.</p><a href="#marketing/drr">Посмотреть ДРР ${icon('arrow')}</a></div></div><div class="attention"><span class="attention-icon green">${icon('calendar')}</span><div><strong>Продажи идут по плану?</strong><p>Сопоставьте факт и ожидаемый темп продаж.</p><a href="#planning/plan-fact">Открыть план-факт ${icon('arrow')}</a></div></div></div>`,
     badge('3 сигнала', 'gray'),
   );
 }
@@ -316,8 +318,7 @@ function heatmapView(c) {
     f = h.filters;
   const options = (items) => [['', 'Все'], ...items.map((v) => [v, v])];
   const filters = `<form id="heat-filters" class="heat-filters">
-    ${field('from', 'Дата с', f.from, 'date', 'min="2026-08-01" max="2026-09-18" required')}
-    ${field('to', 'Дата по', f.to, 'date', 'min="2026-08-01" max="2026-09-18" required')}
+    <div class="field heat-period">Период ${button(normalizePeriod(f).label, 'date-range', 'calendar', 'range-trigger', 'aria-haspopup="dialog"')}</div>
     ${selectField('brand', 'Бренд', options(f.brands), f.brand)}
     ${selectField('category', 'Категория', options(f.categories), f.category)}
     ${selectField('sku', 'Артикул', [['', 'Все артикулы'], ...f.products.map((p) => [p.id, `${p.sku} · ${p.name}`])], f.sku)}
@@ -634,70 +635,72 @@ function planning(c) {
       `<div class="equal-grid">${card('Что будет, если…', 'Измените параметры и пересчитайте', `<form id="unit-form" class="card-body"><div class="form-grid">${field('price', 'Цена продажи, ₽', p.price, 'number', 'min="1" max="10000000" step="0.01" required')}${field('cost', 'Себестоимость, ₽', p.cost, 'number', 'min="0" max="10000000" step="0.01" required')}${field('commission', 'Комиссия и эквайринг, %', 23, 'number', 'min="0" max="99" step="0.1" required')}${field('buyout', 'Ожидаемый выкуп, %', 85, 'number', 'min="1" max="100" required')}${field('logistics', 'Логистика на заказ, ₽', 95, 'number', 'min="0" max="1000000" required')}${field('ads', 'Реклама на выкуп, ₽', 200, 'number', 'min="0" max="1000000" required')}</div><div class="form-actions"><button class="btn primary" type="submit">Пересчитать сценарий ${icon('arrow')}</button></div><p class="form-error" role="alert"></p></form>`)}${card('Экономика одной единицы', 'Ожидаемые значения сценария', `<div class="card-body" id="unit-result">${unitMarkup(result)}</div>`)}</div>`
     );
   }
+  const months = monthPeriods(c.period);
   if (c.tab === 'scenarios')
-    return `<div class="triple-grid">${[
-      ['Осторожный', 0.8, 'Снизить риск избыточного запаса'],
-      ['Базовый', 1, 'Сохранить текущий темп'],
-      ['Рост', 1.3, 'Проверить потенциал расширения'],
-    ]
-      .map(
-        ([name, f, desc]) =>
-          `<section class="card pricing"><span class="mini-label">СЕНТЯБРЬ 2026</span><h3>${name}</h3><div class="price">${num(c.rows.reduce((s, p) => s + Math.round(p.demand * 36 * f), 0))} <small>шт.</small></div><p class="muted">${desc}</p><ul><li>${icon('check')}Цель рассчитана на 30 дней</li><li>${icon('check')}Отдельный черновик, не факт</li></ul>${button('Применить к черновику', 'scenario', 'arrow', 'primary', `data-value="${f}"`)}</section>`,
-      )
-      .join('')}</div>`;
-  if (c.tab === 'plan-fact')
     return (
       note(
-        'План-факт показан за 1–18 сентября независимо от общего фильтра периода. План месяца: сентябрь, 30 дней.',
+        'Сценарий заменит полные месячные черновики месяцев выбранного диапазона. Дни вне видимого диапазона также будут распределены заново.',
       ) +
-      card(
-        'Идём ли мы к цели?',
-        'Факт сравнивается с планом на прошедшие 18 дней',
-        table(
-          ['Товар', 'План месяца', 'План на дату', 'Факт на дату', 'Выполнение', 'Прогноз месяца'],
-          c.rows.map((p) => {
-            const plan = getPlan(c.state, p),
-              fact = productMetrics(p, PERIODS.month).orders;
-            return [
-              productName(p),
-              num(plan.total),
-              num(plan.days.slice(0, 18).reduce((a, b) => a + b, 0)),
-              num(fact),
-              `${pct(fact / (plan.total || 1))}${progress((fact / (plan.total || 1)) * 100)}`,
-              badge(`${num(Math.round((fact / 18) * 30))} шт.`, 'gray'),
-            ];
-          }),
-        ),
-      )
+      `<div class="triple-grid">${[
+        ['Осторожный', 0.8, 'Снизить риск избыточного запаса'],
+        ['Базовый', 1, 'Сохранить текущий темп'],
+        ['Рост', 1.3, 'Проверить потенциал расширения'],
+      ]
+        .map(
+          ([name, f, desc]) =>
+            `<section class="card pricing"><span class="mini-label">${esc(months.map((m) => m.label).join(' · '))}</span><h3>${name}</h3><div class="price">${num(c.rows.reduce((s, p) => s + Math.round(p.demand * 36 * f), 0) * months.length)} <small>шт.</small></div><p class="muted">${desc}</p><ul><li>${icon('check')}Полные месячные планы: ${months.length}</li><li>${icon('check')}Отдельный черновик, не факт</li></ul>${button('Применить к черновику', 'scenario', 'arrow', 'primary', `data-value="${f}"`)}</section>`,
+        )
+        .join('')}</div>`
+    );
+  if (c.tab === 'plan-fact')
+    return card(
+      'Идём ли мы к цели?',
+      c.period.label + ' · план и факт за одинаковые дни',
+      table(
+        ['Товар', 'План за период', 'Факт за период', 'Отклонение, шт.', 'Выполнение'],
+        c.rows.map((p) => {
+          const planned = planForPeriod(c.state, p, c.period),
+            fact = p.orders;
+          return [
+            productName(p),
+            num(planned),
+            num(fact),
+            num(fact - planned),
+            planned ? pct(fact / planned) + progress((fact / planned) * 100) : badge('Нет плана', 'gray'),
+          ];
+        }),
+      ),
     );
   return (
     note(
-      'Сентябрь 2026 · 30 дней. Введите план на месяц или измените отдельный день. Публикация здесь только демонстрационная, ничего не уйдёт в Google.',
+      'Месячный план равен сумме всех дней месяца. Ниже видны дни выбранного диапазона; правка месячного итога распределяет весь месяц, включая скрытые дни. Изменение дня не трогает другие дни. Публикация только в демо.',
     ) +
-    card(
-      'План продаж на сентябрь',
-      'Каждая строка: месяц = сумма всех дней',
-      table(
-        ['Товар', 'План, шт.', 'Статус', ...Array.from({ length: 30 }, (_, i) => `${i + 1} сен.`)],
-        c.rows.map((p) => {
-          const plan = getPlan(c.state, p);
-          return [
-            productName(p),
-            `<input data-plan-total="${p.id}" type="number" value="${plan.total}" min="0" max="10000000" step="1" aria-label="План месяца ${esc(p.name)}">`,
-            badge(
-              plan.status === 'published' ? 'Опубликован' : 'Черновик',
-              plan.status === 'published' ? 'green' : 'orange',
-            ),
-            ...plan.days.map(
-              (n, i) =>
-                `<input data-plan-day="${p.id}" data-day="${i}" type="number" min="0" max="1000000" step="1" value="${n}" aria-label="${i + 1} сентября ${esc(p.name)}">`,
-            ),
-          ];
-        }),
-        'plan-grid',
-      ),
-      button('Опубликовать план', 'publish-plan', 'check', 'primary'),
-    )
+    months
+      .map((m) =>
+        card(
+          'План продаж · ' + m.label,
+          `Видимые дни: ${date(m.from)} — ${date(m.to)} · в месяце ${m.days} дней`,
+          table(
+            ['Товар', 'Весь месяц, шт.', 'Видимые дни, шт.', 'Статус', ...dateList(m).map(date)],
+            c.rows.map((p) => {
+              const plan = getPlan(c.state, p, m.month);
+              return [
+                productName(p),
+                `<input data-plan-total="${p.id}" data-month="${m.month}" type="number" value="${plan.total}" min="0" max="10000000" step="1" aria-label="План месяца ${m.label} ${esc(p.name)}">`,
+                `<span data-plan-range="${p.id}" data-month="${m.month}">${num(planForPeriod(c.state, p, m))}</span>`,
+                `<span data-plan-status="${p.id}" data-month="${m.month}">${badge(plan.status === 'published' ? 'Опубликован' : 'Черновик', plan.status === 'published' ? 'green' : 'orange')}</span>`,
+                ...dateList(m).map((d) => {
+                  const i = Number(d.slice(-2)) - 1;
+                  return `<input data-plan-day="${p.id}" data-month="${m.month}" data-day="${i}" type="number" min="0" max="1000000" step="1" value="${plan.days[i]}" aria-label="${date(d)} ${esc(p.name)}">`;
+                }),
+              ];
+            }),
+            'plan-grid',
+          ),
+          button('Опубликовать месяц', 'publish-plan', 'check', 'primary', `data-month="${m.month}"`),
+        ),
+      )
+      .join('')
   );
 }
 export function unitMarkup(r) {
@@ -784,25 +787,20 @@ function finance(c) {
   if (c.tab === 'reconciliation')
     return (
       note(
-        'Учебная сверка за август 2026. Закрытие лишь меняет статус демо в браузере; это не проверка реальных отчётов WB.',
+        'Сверка выбранных дат — учебный пример. Закрытие доступно только для полного завершённого месяца; это не проверка реальных отчётов WB.',
       ) +
-      `<div class="stats three">${stat('Детализация реализации', '4 / 4 недели', null, 'check', '', 'полнота задана для примера')}${stat('Расхождение', '0 ₽', null, 'wallet', '', 'вымышленная контрольная сумма')}${stat('Период', c.state.settings.closed ? 'Закрыт' : 'Готов к проверке', null, 'calendar', '', 'август 2026')}</div>${card(
-        'Контроль перед закрытием',
-        'Все статусы в этой демонстрации условные',
-        `<div class="card-body">${[
-          ['Отчёты реализации загружены', '4 недельных отчёта'],
-          ['Себестоимость заполнена', '12 вариантов товара'],
-          ['Выплаты сопоставлены', '8 операций'],
-          ['Расходы классифицированы', 'Нет неопознанных статей'],
-        ]
-          .map(
-            ([n, d]) =>
-              `<div class="setting-row"><div><strong>${n}</strong><p>${d}</p></div>${badge('Проверено')}</div>`,
-          )
-          .join(
-            '',
-          )}<div class="form-actions">${button(c.state.settings.closed ? 'Переоткрыть демо-период' : 'Закрыть демо-период', 'close-period', 'check', 'primary')}</div></div>`,
-      )}`
+      monthPeriods(c.period)
+        .map((m) => {
+          const closed = c.state.settings.closedMonths?.[m.month];
+          const full =
+            m.from === m.month + '-01' && m.to === m.month + '-' + m.days && m.month < TODAY.slice(0, 7);
+          return card(
+            'Контроль · ' + m.label,
+            date(m.from) + ' — ' + date(m.to),
+            `<div class="card-body"><div class="setting-row"><span>Статус месяца</span>${badge(closed ? 'Закрыт в демо' : 'Открыт', closed ? 'green' : 'gray')}</div><p class="muted">Источники и контрольные суммы синтетические. Завершение проверки не подтверждает данные WB.</p><div class="form-actions">${full ? button(closed ? 'Переоткрыть месяц' : 'Закрыть месяц', 'close-period', 'check', 'primary', `data-month="${m.month}"`) : badge('Для закрытия выберите полный завершённый месяц', 'gray')}</div></div>`,
+          );
+        })
+        .join('')
     );
   return `<div class="equal-grid">${card(
     'Счета',

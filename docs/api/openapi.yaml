@@ -6257,7 +6257,7 @@ paths:
       tags:
       - Planning
       summary: Plan-fact and pace forecast
-      description: Exactly one calendar month. Active published plan per cabinet; estimates distinctly tagged in metric definitions.
+      description: Inclusive arbitrary date range within AnalyticsQuery limits, including partial and multiple months. Use the active published plan for each cabinet and month and sum only intersecting days. Plan and fact use identical dates; missing plans and incomplete facts are reported through metric status and coverage, never synthesized as zero. Estimates are distinctly tagged in metric definitions.
       security:
       - Session: []
         CsrfCookie: []
