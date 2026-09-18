@@ -7,6 +7,7 @@ import {
   sumMetrics,
   cashflow,
   unitResult,
+  heatmapReport,
 } from './model.js';
 import {
   esc,
@@ -127,28 +128,10 @@ export const SECTIONS = [
     ],
   },
   {
-    id: 'tasks',
-    title: 'Задачи и уведомления',
-    nav: 'Задачи',
-    icon: 'tasks',
-    description: 'Чтобы важное не оставалось только на графиках.',
-    tabs: [
-      ['board', 'Задачи'],
-      ['alerts', 'Уведомления'],
-    ],
-  },
-  {
     id: 'team',
     title: 'Команда',
     icon: 'users',
     description: 'Общее пространство. Понятная ответственность.',
-    tabs: [],
-  },
-  {
-    id: 'subscription',
-    title: 'Подписка',
-    icon: 'crown',
-    description: 'Инструменты, которые растут вместе с бизнесом.',
     tabs: [],
   },
   {
@@ -235,12 +218,23 @@ function attention(c) {
 
 function overview(c) {
   const leaders = [...c.rows].sort((a, b) => b.amount - a.amount).slice(0, 5);
-  const topTasks = c.state.tasks
-    .filter((t) => t.status !== 'done' && (c.cabinet === 'all' || t.cabinet === c.cabinet))
-    .slice(0, 3);
+
   return (
     stats(c) +
-    `<div class="dashboard-grid">${dynamicChart(c)}${attention(c)}</div><section class="ai-banner"><div class="ai-symbol">${icon('sparkle')}</div><div><h3>Посмотрим на бизнес чуть глубже?<span class="ai-tag">ДЕМО ИИ</span></h3><p>Разберите рост заказов, рекламную нагрузку и риски остатков в одном диалоге.</p></div><a class="btn small" href="#ai/questions">Спросить аналитика ${icon('arrow')}</a></section><div class="dashboard-grid">${card('Товары, которые делают результат', 'Топ-5 по сумме заказов', reportTable(c, leaders), link('Все товары', 'analytics/products'))}${card('Ближайшие задачи', 'От наблюдения к действию', `<div class="attention-list">${topTasks.map((t) => `<div class="attention"><span class="attention-icon green">${icon('tasks')}</span><div><strong>${esc(t.title)}</strong><p>${esc(t.owner)} · до ${date(t.due)}</p><a href="#tasks/board">Перейти к задаче ${icon('arrow')}</a></div></div>`).join('') || empty('Всё под контролем', 'Открытых задач нет.')}</div>`, link('Все', 'tasks/board'))}</div>`
+    `<div class="dashboard-grid">${dynamicChart(c)}${attention(c)}</div><section class="ai-banner"><div class="ai-symbol">${icon('sparkle')}</div><div><h3>Посмотрим на бизнес чуть глубже?<span class="ai-tag">ДЕМО ИИ</span></h3><p>Разберите рост заказов, рекламную нагрузку и риски остатков в одном диалоге.</p></div><a class="btn small" href="#ai/questions">Спросить аналитика ${icon('arrow')}</a></section><div class="dashboard-grid">${card('Товары, которые делают результат', 'Топ-5 по сумме заказов', reportTable(c, leaders), link('Все товары', 'analytics/products'))}${card(
+      'Ассортимент в цифрах',
+      'Доступность и структура продаж',
+      table(
+        ['Показатель', 'Значение'],
+        [
+          ['Товаров в выборке', num(c.rows.length)],
+          ['Заказано единиц', num(c.total.orders)],
+          ['Выкуплено единиц', num(c.total.bought)],
+          ['Запас менее 10 дней', num(c.rows.filter((p) => p.cover < 10).length)],
+        ],
+      ),
+      link('Остатки', 'stocks/balances'),
+    )}</div>`
   );
 }
 function analytics(c) {
@@ -315,32 +309,54 @@ function analytics(c) {
         ]),
       ),
     )}`;
-  return card(
-    'Когда покупают ваши товары',
-    'День недели × час · московское время · синтетические события',
-    `<div class="heat-scroll"><div class="heatmap"><span></span>${Array.from({ length: 24 }, (_, h) => `<span class="heat-label">${h}</span>`).join('')}${[
-      'Пн',
-      'Вт',
-      'Ср',
-      'Чт',
-      'Пт',
-      'Сб',
-      'Вс',
-    ]
-      .map(
-        (d, i) =>
-          `<span class="heat-label">${d}</span>${Array.from({ length: 24 }, (_, h) => {
-            const n = Math.round(
-              ((Math.sin((h - 9) / 5) + 1.15) * (((i + 3) % 5) + 3) * c.rows.length * c.period.days) / 18,
-            );
-            return `<button class="heat-cell" data-action="heat" data-value="${d}, ${h}:00 · ${n} заказов (демо)" style="background:rgba(96,139,63,${0.05 + Math.min(n / 200, 0.8)})" aria-label="${d} ${h}:00, ${n} заказов">${n}</button>`;
-          }).join('')}`,
-      )
-      .join(
-        '',
-      )}</div><div class="legend"><span>Меньше</span>${[0.1, 0.3, 0.5, 0.7, 0.9].map((v) => `<i style="width:20px;height:12px;border-radius:3px;background:rgba(96,139,63,${v})"></i>`).join('')}<span>Больше заказов</span></div></div>`,
+  return heatmapView(c);
+}
+function heatmapView(c) {
+  const h = heatmapReport(c.state, c.cabinet, c.heatFilters),
+    f = h.filters;
+  const options = (items) => [['', 'Все'], ...items.map((v) => [v, v])];
+  const filters = `<form id="heat-filters" class="heat-filters">
+    ${field('from', 'Дата с', f.from, 'date', 'min="2026-08-01" max="2026-09-18" required')}
+    ${field('to', 'Дата по', f.to, 'date', 'min="2026-08-01" max="2026-09-18" required')}
+    ${selectField('brand', 'Бренд', options(f.brands), f.brand)}
+    ${selectField('category', 'Категория', options(f.categories), f.category)}
+    ${selectField('sku', 'Артикул', [['', 'Все артикулы'], ...f.products.map((p) => [p.id, `${p.sku} · ${p.name}`])], f.sku)}
+    <div class="heat-filter-actions"><button class="btn primary" type="submit">Применить</button>${button('Сбросить', 'heat-reset', 'refresh', 'small')}</div>
+    <p class="form-error" role="alert"></p>
+  </form>`;
+  return (
+    card(
+      'Настройте выборку',
+      'Только бренды, категории и артикулы выбранных кабинетов · даты включительно',
+      filters,
+    ) +
+    card(
+      'Когда покупают ваши товары',
+      `${date(f.from)} — ${date(f.to)} · ${h.productCount} товаров · ${num(h.orders)} заказов`,
+      !h.productCount
+        ? empty('Нет товаров в этой выборке', 'Измените бренд или категорию либо сбросьте фильтры.')
+        : `<div class="heat-scroll"><div class="heatmap" data-orders="${h.orders}" data-products="${h.productCount}"><span></span>
+      ${Array.from({ length: 24 }, (_, hour) => `<span class="heat-label">${hour}</span>`).join('')}
+      ${['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+        .map(
+          (day, i) =>
+            `<span class="heat-label" title="Дней в периоде: ${h.observations[i]}">${day}</span>${h.cells[i]
+              .map((n, hour) => {
+                const label = `${day}, ${hour}:00 · ${h.observations[i] ? `${n} заказов за ${h.observations[i]} дн. (демо)` : 'этого дня недели нет в периоде'}`;
+                return `<button class="heat-cell" data-action="heat" data-value="${label}" aria-label="${label}" style="background:rgba(96,139,63,${h.observations[i] ? 0.05 + (n / h.max) * 0.8 : 0})">${h.observations[i] ? n : '—'}</button>`;
+              })
+              .join('')}`,
+        )
+        .join(
+          '',
+        )}</div><div class="legend"><span>Сумма заказов · МСК</span><span>Чем насыщеннее цвет, тем больше заказов</span></div></div>`,
+    ) +
+    note(
+      'Часовое распределение синтетическое. Сумма ячеек совпадает с заказами выбранных товаров за эти даты. Тире означает, что дня недели не было в периоде, а не нулевой спрос.',
+    )
   );
 }
+
 function groupView(c, analyticsMode = false) {
   const names = [...new Set(c.rows.map((p) => p.group))];
   if (!names.length) return empty('Группы не найдены', 'Измените кабинет или сбросьте поиск товара.');
@@ -836,25 +852,6 @@ function ai(c) {
     `<div class="card-body"><div class="ai-hero"><div class="ai-symbol">${icon('sparkle')}</div>${badge('Сценарный помощник · без API', 'orange')}<h2 class="section-gap">Цифры есть. Давайте разберёмся.</h2><p>Выберите вопрос или напишите свой. Прототип покажет пример ответа на основе текущих демо-данных.</p></div><div class="prompt-grid">${['Что происходит с моими продажами?', 'Какие товары пора пополнить?', 'Где рекламные расходы слишком высокие?', 'На какие товары обратить внимание?'].map((q) => `<button class="prompt" data-action="prompt" data-value="${esc(q)}">${icon('sparkle')}<span>${q}</span>${icon('arrow')}</button>`).join('')}</div><form id="ai-form"><div class="ai-input"><textarea name="question" placeholder="Например: почему снизилась маржа?" aria-label="Вопрос аналитику" required minlength="3" maxlength="1000"></textarea><button class="btn primary" type="submit">Разобрать ${icon('arrow')}</button></div></form><div id="ai-answer"></div><p class="muted section-gap" style="font-size:10px;text-align:center">Демо не использует языковую модель и никуда не отправляет введённый текст.</p></div>`,
   );
 }
-function tasks(c) {
-  if (c.tab === 'alerts')
-    return (
-      attention(c) +
-      `<div class="section-gap">${card('Доставка уведомлений', 'Отдельный Telegram-бот сайта', `<div class="card-body"><div class="setting-row"><div><strong>Ежедневная сводка</strong><p>Тестовый переключатель, реальные сообщения не отправляются.</p></div><button class="switch ${c.state.settings.digest ? 'on' : ''}" role="switch" aria-checked="${c.state.settings.digest}" aria-label="Ежедневная сводка" data-action="toggle-setting" data-value="digest"></button></div></div>`)}</div>`
-    );
-  return `<div class="kanban">${[
-    ['open', 'Нужно сделать'],
-    ['progress', 'В работе'],
-    ['done', 'Готово'],
-  ]
-    .map(([status, label]) => {
-      const rows = c.state.tasks.filter(
-        (t) => t.status === status && (c.cabinet === 'all' || t.cabinet === c.cabinet),
-      );
-      return `<section class="kanban-column"><div class="kanban-title"><span>${label}</span>${badge(rows.length, 'gray')}</div>${rows.map((t) => `<article class="task-card">${badge(t.priority === 'high' ? 'Высокий приоритет' : 'Обычный', t.priority === 'high' ? 'orange' : 'gray')}<h3>${esc(t.title)}</h3><div class="task-meta"><span>${date(t.due)} · ${cabinetName(t.cabinet)}</span><span class="avatar" title="${esc(t.owner)}">${esc(t.owner.slice(0, 1))}</span></div>${button(status === 'open' ? 'Взять в работу' : status === 'progress' ? 'Завершить' : 'Вернуть в работу', 'task-next', 'check', 'small', `data-id="${t.id}"`)}</article>`).join('') || '<p class="muted" style="font-size:11px">Задач пока нет</p>'}</section>`;
-    })
-    .join('')}</div>`;
-}
 function team(c) {
   return (
     note(
@@ -874,23 +871,6 @@ function team(c) {
       ),
       button('Добавить участника', 'add-member', 'plus', 'primary'),
     )
-  );
-}
-function subscription(c) {
-  return (
-    note('Все цены условные, это макет тарифов. Выбор не создаёт оплату, подписку или обязательства.') +
-    `<div class="triple-grid">${[
-      ['Старт', 2990, ['1 кабинет', 'Основная аналитика', 'Товары и планирование']],
-      ['Бизнес', 5990, ['До 3 кабинетов', 'Финансы: ДДС и ОПиУ', 'Склад и поставки', 'Командная работа']],
-      ['Команда', 9990, ['До 10 кабинетов', 'Все аналитические модули', 'ИИ-помощник', 'Расширенные роли']],
-    ]
-      .map(
-        ([name, price, features]) =>
-          `<section class="card pricing ${name === 'Бизнес' ? 'featured' : ''}"><div class="mini-label">${name === 'Бизнес' ? 'БОЛЬШЕ ВОЗМОЖНОСТЕЙ' : 'АНАЛИТИЧЕСКИЙ САЙТ'}</div><h3>${name}</h3><div class="price">${money(price)} <small>/ мес.</small></div><span class="price-caption">Демонстрационная цена</span><ul>${features.map((f) => `<li>${icon('check')}${f}</li>`).join('')}</ul>${button(c.state.settings.plan === name ? 'Выбран в демо' : 'Выбрать в демо', 'choose-plan', '', name === 'Бизнес' ? 'primary' : '', `data-value="${name}"`)}</section>`,
-      )
-      .join(
-        '',
-      )}</div>${card('Независимые продукты', 'Подписка сайта не управляет вашей Google-таблицей', `<div class="card-body"><div class="setting-row"><div><strong>Автопродление сайта</strong><p>Демонстрационный переключатель. Банковских данных и списаний нет.</p></div><button class="switch ${c.state.settings.autoRenew ? 'on' : ''}" role="switch" aria-checked="${c.state.settings.autoRenew}" aria-label="Автопродление" data-action="toggle-setting" data-value="autoRenew"></button></div></div>`)}`
   );
 }
 function settings(c) {
@@ -915,7 +895,6 @@ function settings(c) {
       'Локально, без сохранения на сервере',
       `<div class="card-body">${[
         ['ai', 'Разрешение на ИИ-аналитику', 'В демо не приводит к отправке данных.'],
-        ['digest', 'Ежедневные уведомления', 'В демо сообщения не отправляются.'],
       ]
         .map(
           ([key, label, text]) =>
@@ -928,7 +907,7 @@ function settings(c) {
   return `<div class="equal-grid">${CABINETS.map((b, i) => card(b.name, 'Вымышленный кабинет · Wildberries', `<div class="card-body"><div class="setting-row"><span>Товаров</span><strong>6</strong></div><div class="setting-row"><span>История демо</span><strong>Август – сентябрь 2026</strong></div><div class="setting-row"><span>Ключ WB</span>${badge('Не используется', 'gray')}</div>${button('Открыть аналитику', 'select-cabinet', 'arrow', 'small section-gap', `data-value="${b.id}"`)}</div>`, badge('Демо'))).join('')}</div>`;
 }
 function help(c) {
-  return `<div class="equal-grid">${card('Попробуйте за пять минут', 'Маршрут проверки задумки', `<div class="article"><h3>1. Изучите обзор</h3><p>Смените кабинет и период, откройте карточку товара по его названию.</p><h3>2. Измените себестоимость</h3><p>Товары → Себестоимость. После правки проверьте результат на обзоре.</p><h3>3. Соберите план</h3><p>Задайте объём месяца, поправьте один день и опубликуйте демо-план.</p><h3>4. Проверьте ДДС</h3><p>Добавьте операцию, проведите её, посмотрите денежный остаток.</p><h3>5. Поговорите с помощником</h3><p>Пример ответа основан на текущем выбранном кабинете и периоде.</p></div>`)}${card('Что важно знать', 'Честные границы прототипа', `<div class="article"><h3>Все данные вымышлены</h3><p>Это не Brandmart и не другие реальные клиенты. Реальные ключи, БД, WB, таблицы и GigaChat не подключены.</p><h3>Изменения локальные</h3><p>Они сохраняются в localStorage этого браузера. Сброс доступен в настройках.</p><h3>Это макет продукта, не backend</h3><p>Роли, оплата, синхронизация и закрытие периода здесь демонстрируют пользовательский путь, а не рабочую серверную реализацию.</p><h3>Никаких скрытых списаний</h3><p>Кнопки тарифов и ИИ не вызывают платные сервисы.</p>${link('Настройки демо', 'settings/preferences')}</div>`)}</div>`;
+  return `<div class="equal-grid">${card('Попробуйте за пять минут', 'Маршрут проверки задумки', `<div class="article"><h3>1. Изучите обзор</h3><p>Смените кабинет и период, откройте карточку товара по его названию.</p><h3>2. Измените себестоимость</h3><p>Товары → Себестоимость. После правки проверьте результат на обзоре.</p><h3>3. Соберите план</h3><p>Задайте объём месяца, поправьте один день и опубликуйте демо-план.</p><h3>4. Проверьте ДДС</h3><p>Добавьте операцию, проведите её, посмотрите денежный остаток.</p><h3>5. Поговорите с помощником</h3><p>Пример ответа основан на текущем выбранном кабинете и периоде.</p></div>`)}${card('Что важно знать', 'Честные границы прототипа', `<div class="article"><h3>Все данные вымышлены</h3><p>Это не Brandmart и не другие реальные клиенты. Реальные ключи, БД, WB, таблицы и GigaChat не подключены.</p><h3>Изменения локальные</h3><p>Они сохраняются в localStorage этого браузера. Сброс доступен в настройках.</p><h3>Это макет продукта, не backend</h3><p>Роли, оплата, синхронизация и закрытие периода здесь демонстрируют пользовательский путь, а не рабочую серверную реализацию.</p><h3>Никаких скрытых списаний</h3><p>Демо входа и ИИ не вызывают внешние сервисы. Оплата и продление будут только в отдельном боте сайта.</p>${button('Как войти через бота', 'login-demo', 'arrow', 'small')} ${link('Настройки демо', 'settings/preferences')}</div>`)}</div>`;
 }
 
 export const VIEW = {
@@ -940,9 +919,7 @@ export const VIEW = {
   planning,
   finance,
   ai,
-  tasks,
   team,
-  subscription,
   settings,
   help,
 };

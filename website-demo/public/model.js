@@ -196,6 +196,7 @@ export function createDemo() {
   const products = seedProducts.map((p, i) => ({
     id: `p${i + 1}`,
     cabinet: p[0],
+    brand: p[0] === 'nord' ? (i % 2 ? 'NORD BASIC' : 'NORD') : i % 2 ? 'FORMA HOME' : 'FORMA',
     name: p[1],
     sku: p[2],
     category: p[3],
@@ -241,44 +242,6 @@ export function createDemo() {
     version: 1,
     products,
     operations,
-    tasks: [
-      {
-        id: 't1',
-        title: 'Пополнить остаток свитшота',
-        cabinet: 'nord',
-        due: '2026-09-20',
-        priority: 'high',
-        status: 'open',
-        owner: 'Алексей',
-      },
-      {
-        id: 't2',
-        title: 'Проверить ДРР кампании «Худи»',
-        cabinet: 'nord',
-        due: '2026-09-19',
-        priority: 'high',
-        status: 'open',
-        owner: 'Мария',
-      },
-      {
-        id: 't3',
-        title: 'Согласовать размещение у блогера',
-        cabinet: 'forma',
-        due: '2026-09-22',
-        priority: 'normal',
-        status: 'progress',
-        owner: 'Мария',
-      },
-      {
-        id: 't4',
-        title: 'Сверить августовский отчёт WB',
-        cabinet: 'forma',
-        due: '2026-09-18',
-        priority: 'normal',
-        status: 'done',
-        owner: 'Алексей',
-      },
-    ],
     plans: {},
     supplies: [
       {
@@ -307,7 +270,7 @@ export function createDemo() {
       { name: 'Мария Волкова', role: 'Аналитик', initials: 'МВ' },
       { name: 'Елена Петрова', role: 'Финансист', initials: 'ЕП' },
     ],
-    settings: { ai: false, digest: true, autoRenew: false, plan: 'Бизнес', closed: false },
+    settings: { ai: false, closed: false },
     notes: [],
     aiHistory: [],
   };
@@ -323,16 +286,7 @@ export function restoreDemo(raw) {
       value.products.length !== base.products.length
     )
       return base;
-    for (const key of [
-      'products',
-      'operations',
-      'tasks',
-      'supplies',
-      'placements',
-      'team',
-      'notes',
-      'aiHistory',
-    ])
+    for (const key of ['products', 'operations', 'supplies', 'placements', 'team', 'notes', 'aiHistory'])
       if (!Array.isArray(value[key])) return base;
     if (
       !value.settings ||
@@ -342,6 +296,14 @@ export function restoreDemo(raw) {
       )
     )
       return base;
+    value.products = value.products.map((p) => ({
+      ...p,
+      brand: p.brand || base.products.find((b) => b.id === p.id).brand,
+    }));
+    delete value.tasks;
+    delete value.settings.digest;
+    delete value.settings.autoRenew;
+    delete value.settings.plan;
     return value;
   } catch {
     return createDemo();
@@ -412,6 +374,63 @@ export function selectedProducts(state, cabinet = 'all') {
 export function report(state, cabinet, period) {
   return selectedProducts(state, cabinet).map((p) => productMetrics(p, period));
 }
+
+export function heatmapFilters(state, cabinet, input = {}) {
+  const catalog = selectedProducts(state, cabinet);
+  const validDate = (v) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(v || '') &&
+    v >= '2026-08-01' &&
+    v <= TODAY &&
+    Number.isFinite(new Date(`${v}T12:00:00Z`).getTime()) &&
+    new Date(`${v}T12:00:00Z`).toISOString().slice(0, 10) === v;
+  const from = validDate(input.from) ? input.from : PERIODS.month.from;
+  const to =
+    validDate(input.to) && input.to >= from ? input.to : from > PERIODS.month.to ? from : PERIODS.month.to;
+  const brands = [...new Set(catalog.map((p) => p.brand))].sort();
+  const categories = [...new Set(catalog.map((p) => p.category))].sort();
+  const brand = brands.includes(input.brand) ? input.brand : '';
+  const category = categories.includes(input.category) ? input.category : '';
+  const products = catalog.filter(
+    (p) => (!brand || p.brand === brand) && (!category || p.category === category),
+  );
+  const sku = products.some((p) => p.id === input.sku) ? input.sku : '';
+  return { from, to, brand, category, sku, brands, categories, products };
+}
+
+export function heatmapReport(state, cabinet, input = {}) {
+  const filters = heatmapFilters(state, cabinet, input);
+  const products = filters.products.filter((p) => !filters.sku || p.id === filters.sku);
+  const cells = Array.from({ length: 7 }, () => Array(24).fill(0));
+  const dates = dateList(filters);
+  const observations = Array(7).fill(0);
+  for (const date of dates) observations[(new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7]++;
+  for (const product of products) {
+    const index = Number(product.id.slice(1));
+    const weights = Array.from({ length: 24 }, (_, hour) => 1.2 + Math.sin((hour - 9 - (index % 4)) / 5));
+    const weightSum = weights.reduce((a, b) => a + b, 0);
+    for (const day of productMetrics(product, filters).days) {
+      const weekday = (new Date(`${day.date}T12:00:00Z`).getUTCDay() + 6) % 7;
+      // Cumulative rounding preserves the exact daily order count.
+      let cumulative = 0,
+        assigned = 0;
+      weights.forEach((weight, hour) => {
+        cumulative += weight;
+        const next = Math.round((day.orders * cumulative) / weightSum);
+        cells[weekday][hour] += next - assigned;
+        assigned = next;
+      });
+    }
+  }
+  return {
+    filters,
+    cells,
+    observations,
+    productCount: products.length,
+    orders: cells.flat().reduce((a, b) => a + b, 0),
+    max: Math.max(1, ...cells.flat()),
+  };
+}
+
 export function cashflow(state, cabinet = 'all', period = PERIODS.month) {
   const rows = state.operations.filter(
     (o) => o.status === 'posted' && (cabinet === 'all' || o.cabinet === cabinet) && o.date <= period.to,

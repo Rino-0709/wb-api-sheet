@@ -58,6 +58,17 @@ try {
       visited++;
     }
   await go('overview');
+  assert.equal(
+    await page.locator('.nav-list a[href*="tasks"], .nav-list a[href*="subscription"]').count(),
+    0,
+  );
+  await page.locator('[data-action="login-demo"]').click();
+  for (const step of ['bot', 'identity', 'success', 'expired', 'renew', 'start']) {
+    await page.locator(`dialog [data-action="login-step"][data-value="${step}"]`).click();
+    assert.ok((await page.locator('dialog').textContent()).includes('Интерактивный макет'));
+  }
+  await page.screenshot({ path: 'artifacts/login.png' });
+  await page.keyboard.press('Escape');
   const original = await page.locator('.stat').first().textContent();
   await page.selectOption('#cabinet-filter', 'nord');
   await page.waitForURL(/cabinet=nord/);
@@ -115,13 +126,6 @@ try {
   await page.locator(`[data-action="reverse-operation"][data-id="${operation.id}"]`).click();
   await page.locator('[data-confirm="reverse-operation"]').click();
   assert.equal((await stored()).operations.find((o) => o.id === operation.id).status, 'reversed');
-  await go('tasks/board');
-  await page.locator('[data-action="add-task"]').click();
-  await page.locator('dialog [name="title"]').fill('Check demo flow');
-  await page.locator('dialog button[type="submit"]').click();
-  const task = (await stored()).tasks.find((t) => t.title === 'Check demo flow');
-  await page.locator(`[data-action="task-next"][data-id="${task.id}"]`).click();
-  assert.equal((await stored()).tasks.find((t) => t.id === task.id).status, 'progress');
   await go('stocks/recommendations');
   await page.locator('[data-action="add-supply"]').first().click();
   await page.locator('dialog button[type="submit"]').click();
@@ -145,6 +149,45 @@ try {
   await page.waitForURL((url) => !url.hash.includes('q='));
   await page.locator('#view tbody tr').first().waitFor();
   assert.equal(await page.locator('#view tbody tr').count(), 12);
+  await go('analytics/heatmap?cabinet=forma');
+  assert.equal(await page.locator('#period-filter').count(), 0);
+  assert.deepEqual(await page.locator('#heat-filters [name="brand"] option').allTextContents(), [
+    'Все',
+    'FORMA',
+    'FORMA HOME',
+  ]);
+  assert.equal(await page.locator('#heat-filters [name="sku"] option').count(), 7);
+  const heatOrders = await page.locator('.heatmap').getAttribute('data-orders');
+  await page.selectOption('#heat-filters [name="brand"]', 'FORMA HOME');
+  await page.selectOption('#heat-filters [name="category"]', 'Декор');
+  assert.equal(await page.locator('#heat-filters [name="sku"] option').count(), 3);
+  await page.selectOption('#heat-filters [name="sku"]', 'p8');
+  await page.locator('#heat-filters [name="from"]').fill('2026-09-18');
+  await page.locator('#heat-filters [name="to"]').fill('2026-09-18');
+  await page.locator('#heat-filters [type="submit"]').click();
+  await page.waitForURL(/sku=p8/);
+  assert.equal(await page.locator('.heatmap').getAttribute('data-products'), '1');
+  assert.notEqual(await page.locator('.heatmap').getAttribute('data-orders'), heatOrders);
+  assert.equal(await page.locator('.heat-cell').filter({ hasText: '—' }).count(), 144);
+  await page.reload();
+  assert.equal(await page.locator('#heat-filters [name="sku"]').inputValue(), 'p8');
+  assert.equal(await page.locator('#heat-filters [name="from"]').inputValue(), '2026-09-18');
+  await page.locator('#heat-filters [name="to"]').fill('2026-09-01');
+  await page.locator('#heat-filters [type="submit"]').click();
+  assert.ok((await page.locator('#heat-filters .form-error').textContent()).includes('позже'));
+  await page.selectOption('#cabinet-filter', 'nord');
+  await page.waitForURL(/cabinet=nord/);
+  assert.equal(await page.locator('#heat-filters [name="brand"]').inputValue(), '');
+  assert.equal(await page.locator('#heat-filters [name="sku"]').inputValue(), '');
+  assert.ok(!(await page.locator('#heat-filters').textContent()).includes('FORMA'));
+  await page.locator('[data-action="heat-reset"]').click();
+  await page.waitForURL(/from=2026-09-01/);
+  await page.screenshot({ path: 'artifacts/heatmap.png', fullPage: true });
+  await go('analytics/heatmap?cabinet=forma&brand=FORMA+HOME&category=' + encodeURIComponent('Посуда'));
+  await page.locator('#view .empty').waitFor();
+  assert.equal(await page.locator('.heat-cell').count(), 0);
+  await page.locator('[data-action="heat-reset"]').click();
+  await page.locator('.heat-cell').first().waitFor();
   const mobile = await context.newPage();
   await mobile.setViewportSize({ width: 390, height: 844 });
   mobile.on('pageerror', (e) => errors.push(e.message));
@@ -164,6 +207,14 @@ try {
   assert.ok(await mobile.locator('.sidebar.open').isVisible());
   await mobile.locator('.sidebar [href*="finance"]').click();
   assert.equal(await mobile.locator('.sidebar.open').count(), 0);
+  await mobile.goto(`${base}/#analytics/heatmap?cabinet=forma`);
+  await mobile.locator('#heat-filters').waitFor();
+  await mobile.screenshot({ path: 'artifacts/heatmap-mobile.png', fullPage: true });
+  await mobile.locator('[data-action="login-demo"]').click();
+  await mobile.locator('dialog [data-value="bot"]').click();
+  assert.ok(await mobile.evaluate(() => document.querySelector('dialog').scrollWidth <= innerWidth));
+  await mobile.screenshot({ path: 'artifacts/login-mobile.png' });
+  await mobile.keyboard.press('Escape');
   await go('settings/preferences');
   await page.locator('[data-action="reset"]').click();
   await page.locator('[data-confirm="reset"]').click();
@@ -172,7 +223,7 @@ try {
   assert.deepEqual(remote, []);
   assert.deepEqual(errors, []);
   console.log(
-    `PASS: ${visited} desktop + ${visited} mobile screens, filters, persistence, edits, plans, unit calculator, finance, tasks, supplies, AI mock, CSV, XSS escaping, reset. No external requests or browser errors.`,
+    `PASS: ${visited} desktop + ${visited} mobile screens, filters, persistence, edits, plans, unit calculator, finance, heatmap filters, login preview, supplies, AI mock, CSV, XSS escaping, reset. No external requests or browser errors.`,
   );
 } finally {
   if (browser) await browser.close();

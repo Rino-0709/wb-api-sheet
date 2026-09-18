@@ -11,6 +11,8 @@ import {
   distributePlan,
   unitResult,
   csv,
+  heatmapFilters,
+  heatmapReport,
 } from '../public/model.js';
 import { SECTIONS, VIEW } from '../public/views.js';
 
@@ -98,6 +100,74 @@ test('CSV quotes fields and neutralizes spreadsheet formulas', () => {
   const text = csv([['=SUM(1;2)', 'name "quoted"', 'line\nbreak', '123']]);
   assert.ok(text.startsWith('\ufeff"\'=SUM(1;2)"'));
   assert.ok(text.includes('"name ""quoted"""'));
+});
+
+test('heatmap filters are cabinet scoped and stale SKUs are removed', () => {
+  const state = createDemo();
+  const f = heatmapFilters(state, 'nord', { brand: 'FORMA', category: 'Посуда', sku: 'p7' });
+  assert.deepEqual(f.brands, ['NORD', 'NORD BASIC']);
+  assert.deepEqual(f.categories, ['Одежда']);
+  assert.equal(f.brand, '');
+  assert.equal(f.category, '');
+  assert.equal(f.sku, '');
+  assert.ok(f.products.every((p) => p.cabinet === 'nord'));
+  const narrowed = heatmapFilters(state, 'forma', { brand: 'FORMA HOME', category: 'Декор', sku: 'p7' });
+  assert.deepEqual(
+    narrowed.products.map((p) => p.id),
+    ['p8', 'p10'],
+  );
+  assert.equal(narrowed.sku, '');
+  assert.equal(heatmapReport(state, 'forma', { brand: 'FORMA HOME', category: 'Посуда' }).orders, 0);
+});
+
+test('heatmap aggregates actual selected dates and products without losing orders', () => {
+  const state = createDemo();
+  for (const period of Object.values(PERIODS)) {
+    for (const cabinet of ['all', 'nord', 'forma']) {
+      const result = heatmapReport(state, cabinet, period);
+      assert.equal(result.orders, sumMetrics(report(state, cabinet, period)).orders);
+      assert.ok(result.cells.flat().every((v) => Number.isInteger(v) && v >= 0));
+      assert.equal(
+        result.observations.reduce((a, b) => a + b),
+        period.days,
+      );
+    }
+  }
+  const range = { from: '2026-09-18', to: '2026-09-18', sku: 'p1' };
+  const result = heatmapReport(state, 'nord', range);
+  assert.deepEqual(result.observations, [0, 0, 0, 0, 1, 0, 0]);
+  assert.equal(result.orders, productMetrics(state.products[0], range).orders);
+  assert.equal(
+    result.cells
+      .filter((_, i) => i !== 4)
+      .flat()
+      .reduce((a, b) => a + b),
+    0,
+  );
+  assert.notDeepEqual(result.cells, heatmapReport(state, 'nord', { ...range, sku: 'p2' }).cells);
+});
+
+test('invalid URL dates are bounded and old local edits survive brand migration', () => {
+  for (const from of ['bad', '2026-08-99', '2026-09-31', '2026-07-01', '9999-01-01']) {
+    const f = heatmapFilters(createDemo(), 'all', { from, to: '2026-08-01' });
+    assert.equal(f.from, PERIODS.month.from);
+    assert.ok(f.to >= f.from);
+  }
+  const old = createDemo();
+  old.products[0].cost = 1234;
+  for (const p of old.products) delete p.brand;
+  old.tasks = [{ title: 'Legacy example' }];
+  old.settings.plan = 'Legacy plan';
+  const migrated = restoreDemo(JSON.stringify(old));
+  assert.equal(migrated.products[0].cost, 1234);
+  assert.equal(migrated.products[0].brand, 'NORD');
+  assert.equal(migrated.tasks, undefined);
+  assert.equal(migrated.settings.plan, undefined);
+});
+
+test('removed sections are not exposed through navigation or overview', () => {
+  assert.equal(SECTIONS.length, 11);
+  assert.ok(!SECTIONS.some((s) => ['tasks', 'subscription'].includes(s.id)));
 });
 test('all tabs render for both cabinets and empty search results', () => {
   const state = createDemo();

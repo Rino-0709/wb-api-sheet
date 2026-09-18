@@ -12,6 +12,7 @@ import {
   distributePlan,
   unitResult,
   csv,
+  heatmapFilters,
 } from './model.js';
 import {
   esc,
@@ -48,6 +49,7 @@ let cabinet = 'all',
   segment = '',
   sortDesc = true,
   chartMode = 'amount';
+let heatFilters = {};
 let toastTimer,
   drawerProduct,
   drawerTab = 'Динамика',
@@ -96,6 +98,7 @@ function context() {
     tab,
     segment,
     chartMode,
+    heatFilters,
     rows,
     total: sumMetrics(rows),
     previous,
@@ -104,6 +107,11 @@ function context() {
 function hashURL(route) {
   const params = new URLSearchParams({ cabinet, period });
   if (query) params.set('q', query);
+  if (route === 'analytics/heatmap') {
+    const filters = heatmapFilters(state, cabinet, heatFilters);
+    for (const key of ['from', 'to', 'brand', 'category', 'sku'])
+      if (filters[key]) params.set(key, filters[key]);
+  }
   return `#${route}?${params}`;
 }
 function navigate(route) {
@@ -125,11 +133,14 @@ function readRoute() {
     query = '';
   const tabs = SECTIONS.find((s) => s.id === section).tabs;
   tab = tabs.some((t) => t[0] === parts[1]) ? parts[1] : tabs[0]?.[0] || '';
+  if (section === 'analytics' && tab === 'heatmap') {
+    query = '';
+    heatFilters = heatmapFilters(state, cabinet, Object.fromEntries(params));
+  }
   history.replaceState(null, '', hashURL(section + (tab ? `/${tab}` : '')));
 }
 function navItem(s) {
-  const open = state.tasks.filter((t) => t.status !== 'done').length;
-  return `<a class="nav-item ${section === s.id ? 'active' : ''}" href="${hashURL(s.id)}" ${section === s.id ? 'aria-current="page"' : ''}>${icon(s.icon)}<span>${s.nav || s.title}</span>${s.id === 'tasks' ? `<span class="nav-count">${open}</span>` : s.id === 'ai' ? '<span class="nav-count">AI</span>' : ''}</a>`;
+  return `<a class="nav-item ${section === s.id ? 'active' : ''}" href="${hashURL(s.id)}" ${section === s.id ? 'aria-current="page"' : ''}>${icon(s.icon)}<span>${s.nav || s.title}</span>${s.id === 'ai' ? '<span class="nav-count">AI</span>' : ''}</a>`;
 }
 function render() {
   const c = context(),
@@ -143,35 +154,37 @@ function render() {
     'planning',
     'finance',
     'ai',
-    'tasks',
   ].includes(section);
+  const isHeat = section === 'analytics' && tab === 'heatmap';
   document.title = `${s.title} · Prime Seller Demo`;
   const action =
     section === 'overview'
       ? button('Экспорт', 'export', 'download') +
         `<a class="btn primary" href="#ai/questions">${icon('sparkle')}Спросить ИИ</a>`
-      : section === 'tasks'
-        ? button('Новая задача', 'add-task', 'plus', 'primary')
-        : section === 'finance' && tab === 'operations'
-          ? button('Добавить операцию', 'add-operation', 'plus', 'primary')
-          : section === 'planning' && tab === 'plans'
-            ? button('План-факт', 'go', 'chart', '', 'data-value="planning/plan-fact"')
-            : '';
-  app.innerHTML = `<aside class="sidebar" aria-label="Основная навигация"><button class="sidebar-close" data-action="menu-close" aria-label="Закрыть меню">${icon('close')}</button><a class="brand" href="#overview"><span class="brand-symbol">p</span><span class="brand-name">prime<span>seller</span></span></a><div class="workspace"><span class="avatar">NS</span><span><strong>North Studio</strong><small>Демо-организация</small></span>${icon('down')}</div><div class="nav-caption">УПРАВЛЕНИЕ БИЗНЕСОМ</div><nav class="nav-list">${SECTIONS.slice(0, 8).map(navItem).join('')}</nav><hr class="nav-separator"><nav class="nav-list">${SECTIONS.slice(8).map(navItem).join('')}</nav><div class="sidebar-bottom"><div class="demo-mini"><strong>${icon('info')} Пространство для экспериментов</strong><p>Все цифры вымышлены.<br>Рабочие кабинеты не подключены.</p></div><div class="sidebar-user"><span class="avatar">АС</span><span><strong>Алексей Смирнов</strong><small>Владелец · демо-профиль</small></span></div></div></aside><button class="nav-scrim" data-action="menu-close" aria-label="Закрыть навигацию"></button><div class="app-main"><header class="topbar"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Открыть меню">${icon('menu')}</button><div class="breadcrumb"><span>Рабочее пространство</span><span>/</span><b>${s.nav || s.title}</b></div><div class="header-spacer"></div><label class="search">${icon('search')}<input id="global-search" placeholder="Найти товар…" aria-label="Найти товар" value="${esc(query)}" maxlength="100"><kbd>↵</kbd></label><span class="demo-pill">Демо-режим</span><button class="icon-btn" data-action="go" data-value="tasks/alerts" aria-label="Уведомления">${icon('bell')}<i class="notification-dot"></i></button><span class="avatar">АС</span></header><main class="main-content" id="main" tabindex="-1">${heading(s.title, s.description, action)}${
+      : section === 'finance' && tab === 'operations'
+        ? button('Добавить операцию', 'add-operation', 'plus', 'primary')
+        : section === 'planning' && tab === 'plans'
+          ? button('План-факт', 'go', 'chart', '', 'data-value="planning/plan-fact"')
+          : '';
+  app.innerHTML = `<aside class="sidebar" aria-label="Основная навигация"><button class="sidebar-close" data-action="menu-close" aria-label="Закрыть меню">${icon('close')}</button><a class="brand" href="#overview"><span class="brand-symbol">p</span><span class="brand-name">prime<span>seller</span></span></a><div class="workspace"><span class="avatar">NS</span><span><strong>North Studio</strong><small>Демо-организация</small></span>${icon('down')}</div><div class="nav-caption">УПРАВЛЕНИЕ БИЗНЕСОМ</div><nav class="nav-list">${SECTIONS.slice(0, 8).map(navItem).join('')}</nav><hr class="nav-separator"><nav class="nav-list">${SECTIONS.slice(8).map(navItem).join('')}</nav><div class="sidebar-bottom"><div class="demo-mini"><strong>${icon('info')} Пространство для экспериментов</strong><p>Все цифры вымышлены.<br>Рабочие кабинеты не подключены.</p></div><div class="sidebar-user"><span class="avatar">АС</span><span><strong>Алексей Смирнов</strong><small>Владелец · демо-профиль</small></span></div></div></aside><button class="nav-scrim" data-action="menu-close" aria-label="Закрыть навигацию"></button><div class="app-main"><header class="topbar"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Открыть меню">${icon('menu')}</button><div class="breadcrumb"><span>Рабочее пространство</span><span>/</span><b>${s.nav || s.title}</b></div><div class="header-spacer"></div>${isHeat ? '' : `<label class="search">${icon('search')}<input id="global-search" placeholder="Найти товар…" aria-label="Найти товар" value="${esc(query)}" maxlength="100"><kbd>↵</kbd></label>`}<span class="demo-pill">Демо-режим</span>${button('Вход через Telegram', 'login-demo', 'users', 'small login-preview')}<span class="avatar">АС</span></header><main class="main-content" id="main" tabindex="-1">${heading(s.title, s.description, action)}${
     globalControls
-      ? `<div class="filterbar"><label class="filter-control">${icon('warehouse')}<select id="cabinet-filter" aria-label="Кабинет"><option value="all">Все кабинеты · 2</option>${CABINETS.map((b) => `<option value="${b.id}" ${cabinet === b.id ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label><label class="filter-control">${icon('calendar')}<select id="period-filter" aria-label="Период">${Object.entries(
-          PERIODS,
-        )
-          .map(([id, p]) => `<option value="${id}" ${period === id ? 'selected' : ''}>${p.label}</option>`)
-          .join(
-            '',
-          )}</select></label>${query ? button(`Поиск: ${query}`, 'clear-search', 'close', 'small') : ''}<span class="sync-status"><i class="dot"></i>Синтетические данные · без подключения к WB</span></div>`
+      ? `<div class="filterbar"><label class="filter-control">${icon('warehouse')}<select id="cabinet-filter" aria-label="Кабинет"><option value="all">Все кабинеты · 2</option>${CABINETS.map((b) => `<option value="${b.id}" ${cabinet === b.id ? 'selected' : ''}>${b.name}</option>`).join('')}</select></label>${
+          isHeat
+            ? ''
+            : `<label class="filter-control">${icon('calendar')}<select id="period-filter" aria-label="Период">${Object.entries(
+                PERIODS,
+              )
+                .map(
+                  ([id, p]) => `<option value="${id}" ${period === id ? 'selected' : ''}>${p.label}</option>`,
+                )
+                .join('')}</select></label>`
+        }${query ? button(`Поиск: ${query}`, 'clear-search', 'close', 'small') : ''}<span class="sync-status"><i class="dot"></i>Синтетические данные · без подключения к WB</span></div>`
       : ''
   }${s.tabs.length ? `<nav class="tabs" aria-label="Вкладки раздела">${s.tabs.map(([id, name]) => `<a href="${hashURL(`${section}/${id}`)}" ${tab === id ? 'aria-current="page"' : ''} class="${tab === id ? 'active' : ''}">${name}</a>`).join('')}</nav>` : ''}<div id="view" class="view-enter">${VIEW[section](c)}</div><footer class="bottom-note"><span>PRIME SELLER · КОНЦЕПТ 01 · СЕНТЯБРЬ 2026</span><span>Только тестовые данные. Изменения сохраняются в этом браузере.</span></footer></main></div>`;
 }
 
 function modal(title, body, { drawer = false, wide = false } = {}) {
-  returnFocus = document.activeElement;
+  if (!dialog.open) returnFocus = document.activeElement;
   dialog.className = drawer ? 'drawer' : wide ? 'wide' : '';
   dialog.innerHTML = `<div class="dialog-header"><h2 id="dialog-title">${title}</h2><button class="icon-btn" data-action="close" aria-label="Закрыть окно">${icon('close')}</button></div>${body}`;
   if (!dialog.open) dialog.showModal();
@@ -196,6 +209,21 @@ function confirmation(title, text, action, id = '') {
   modal(
     title,
     `<p class="muted" style="font-size:12px;line-height:1.8">${text}</p><div class="form-actions">${button('Отмена', 'close')}${button('Подтвердить', 'confirmed', '', 'primary', `data-confirm="${action}" data-id="${esc(id)}"`)}</div>`,
+  );
+}
+
+function loginDemo(step = 'start') {
+  const screens = {
+    start: `<h3>Один аккаунт для бота и сайта</h3><p>Покупаете доступ в отдельном Telegram-боте сайта. Нажимаете там «Открыть кабинет» или заходите на сайт сами.</p><ol><li>На сайте выбираете «Войти через Telegram».</li><li>В боте подтверждаете свой аккаунт и код входа.</li><li>Возвращаетесь на сайт. Он проверяет доступ вашей команды.</li></ol>${button('Попробовать вход · демо', 'login-step', 'arrow', 'primary', 'data-value="bot"')}`,
+    bot: `<h3>Подтвердите вход в боте</h3><p>Сверьте код на сайте и в Telegram. Запрос действует 5 минут и связан с этим браузером.</p><div class="login-code">482 913<small>Пример кода, не настоящий запрос</small></div><div class="login-bot"><strong>Бот сайта · пример сообщения</strong><p>Запрошен вход в Prime Seller. Код: 482 913. Если это не вы, отклоните запрос.</p>${button('Подтвердить в макете бота', 'login-step', 'check', 'primary', 'data-value="identity"')}</div>${button('Отклонить / вернуться', 'login-step', '', 'small', 'data-value="start"')}`,
+    identity: `<h3>Проверьте аккаунт</h3><p>Алексей Смирнов · вымышленный Telegram-профиль</p><p>Организация: North Studio. В реальном сайте личность приходит от проверенного события Telegram, а не из ссылки.</p>${button('Это мой аккаунт · открыть демо', 'login-step', 'arrow', 'primary', 'data-value="success"')} ${button('Не мой аккаунт', 'login-step', '', 'small', 'data-value="start"')}`,
+    success: `<h3>Доступ к кабинету подтверждён</h3><p>В рабочей версии сервер создаст защищённую сессию. При следующем открытии из бота вы сразу попадёте в кабинет, пока сессия действительна.</p>${button('Перейти к обзору', 'go', 'arrow', 'primary', 'data-value="overview"')} ${button('Посмотреть: доступ истёк', 'login-step', '', 'small', 'data-value="expired"')}`,
+    expired: `<h3>Доступ к сайту закончился</h3><p>Вы вошли в свой аккаунт, но подписку сайта нужно продлить в боте. Оплаченная Google-таблица продолжает работать независимо.</p>${button('Как продлить в боте · демо', 'login-step', 'arrow', 'primary', 'data-value="renew"')}`,
+    renew: `<h3>Оплата остаётся в Telegram</h3><p>В боте: «Доступ к сайту» → «Продлить». После подтверждения платежа сервером возвращаетесь в кабинет.</p><p>Здесь нет платежей или настоящего бота. Нажатие не активирует реальную подписку.</p>${button('Вернуться к примеру входа', 'login-step', 'arrow', 'primary', 'data-value="start"')}`,
+  };
+  modal(
+    'Вход через Telegram',
+    `<div class="login-flow">${note('Интерактивный макет. Telegram, авторизация и платежи не подключены.')}${screens[step] || screens.start}</div>`,
   );
 }
 
@@ -297,7 +325,7 @@ function aiAnswer(question) {
     return;
   }
   const contextText = `${cabinet === 'all' ? 'Все кабинеты' : CABINETS.find((b) => b.id === cabinet).name} · ${c.period.label}`;
-  const markup = `<div class="ai-answer">${badge('Сценарный ответ · не GigaChat', 'orange')}<h3>${esc(question)}</h3><p class="answer-context">${esc(contextText)}</p><h3>Что видно в демо-данных</h3><ul><li>Сумма заказов: <strong>${money(c.total.amount)}</strong>. Выкупы: ${money(c.total.revenue)}. Это разные показатели.</li><li>ДРР от заказов: <strong>${pct(c.total.ads / c.total.amount)}</strong>. ${high.length ? `Выше условных 15%: ${high.map((p) => esc(p.name)).join(', ')}.` : 'Товаров выше условного ориентира 15% нет.'}</li><li>${low.length ? `Остаток менее 10 дней у ${low.map((p) => esc(p.name)).join(', ')}.` : 'По этому выбору запас всех товаров не менее 10 дней.'}</li><li>Наибольший вклад в маржинальный результат: ${leaders.map((p) => `${esc(p.name)} (${money(p.profit)})`).join(', ')}.</li></ul><h3>Что проверить дальше</h3><p>Сопоставьте запас со сроком поставки, а рекламный расход с маржой. Высокий ДРР сам по себе не доказывает неэффективность: нужна атрибуция и контекст.</p><p class="muted section-gap">Ограничения: цифры синтетические; ответ собран по шаблону, а не языковой моделью. Специфический вопрос не меняет метод анализа.</p><div class="form-actions">${button('Создать задачу по разбору', 'add-task', 'plus', 'small', 'data-title="Проверить выводы демонстрационного разбора"')}${button('Открыть товары', 'go', 'arrow', 'small', 'data-value="analytics/products"')}</div></div>`;
+  const markup = `<div class="ai-answer">${badge('Сценарный ответ · не GigaChat', 'orange')}<h3>${esc(question)}</h3><p class="answer-context">${esc(contextText)}</p><h3>Что видно в демо-данных</h3><ul><li>Сумма заказов: <strong>${money(c.total.amount)}</strong>. Выкупы: ${money(c.total.revenue)}. Это разные показатели.</li><li>ДРР от заказов: <strong>${pct(c.total.ads / c.total.amount)}</strong>. ${high.length ? `Выше условных 15%: ${high.map((p) => esc(p.name)).join(', ')}.` : 'Товаров выше условного ориентира 15% нет.'}</li><li>${low.length ? `Остаток менее 10 дней у ${low.map((p) => esc(p.name)).join(', ')}.` : 'По этому выбору запас всех товаров не менее 10 дней.'}</li><li>Наибольший вклад в маржинальный результат: ${leaders.map((p) => `${esc(p.name)} (${money(p.profit)})`).join(', ')}.</li></ul><h3>Что проверить дальше</h3><p>Сопоставьте запас со сроком поставки, а рекламный расход с маржой. Высокий ДРР сам по себе не доказывает неэффективность: нужна атрибуция и контекст.</p><p class="muted section-gap">Ограничения: цифры синтетические; ответ собран по шаблону, а не языковой моделью. Специфический вопрос не меняет метод анализа.</p><div class="form-actions">${button('Открыть товары', 'go', 'arrow', 'small', 'data-value="analytics/products"')}</div></div>`;
   document.querySelector('#ai-answer').innerHTML = markup;
   state.aiHistory.unshift({ question, context: contextText });
   state.aiHistory = state.aiHistory.slice(0, 30);
@@ -319,6 +347,17 @@ document.addEventListener('click', (event) => {
   const b = event.target.closest('[data-action]');
   if (!b) return;
   const { action, id, value } = b.dataset;
+  if (action === 'login-demo' || action === 'login-step') {
+    loginDemo(action === 'login-demo' ? 'start' : value);
+    return;
+  }
+  if (action === 'heat-reset') {
+    heatFilters = {};
+    query = '';
+    navigate('analytics/heatmap');
+    render();
+    return;
+  }
   if (action === 'close') {
     closeModal();
     return;
@@ -449,34 +488,6 @@ document.addEventListener('click', (event) => {
     );
     return;
   }
-  if (action === 'add-task') {
-    form(
-      'Новая задача',
-      'task',
-      field('title', 'Что нужно сделать', b.dataset.title || '', 'text', 'maxlength="150" required') +
-        selectField('cabinet', 'Кабинет', cabinOptions, cabinet === 'all' ? 'nord' : cabinet) +
-        field('due', 'Срок', '2026-09-22', 'date', 'required') +
-        selectField('priority', 'Приоритет', [
-          ['normal', 'Обычный'],
-          ['high', 'Высокий'],
-        ]) +
-        selectField('owner', 'Ответственный', [
-          ['Алексей', 'Алексей'],
-          ['Мария', 'Мария'],
-          ['Елена', 'Елена'],
-        ]),
-    );
-    return;
-  }
-  if (action === 'task-next') {
-    const t = state.tasks.find((t) => t.id === id);
-    if (t) {
-      t.status = t.status === 'open' ? 'progress' : t.status === 'progress' ? 'done' : 'progress';
-      save('Статус задачи изменён');
-      render();
-    }
-    return;
-  }
   if (action === 'add-supply') {
     addSupply(id, Number(b.dataset.qty));
     return;
@@ -542,17 +553,11 @@ document.addEventListener('click', (event) => {
     return;
   }
   if (action === 'toggle-setting') {
-    if (['ai', 'digest', 'autoRenew'].includes(value)) {
+    if (['ai'].includes(value)) {
       state.settings[value] = !state.settings[value];
       save('Тестовая настройка сохранена. Внешние сервисы не вызываются.');
       render();
     }
-    return;
-  }
-  if (action === 'choose-plan') {
-    state.settings.plan = value;
-    save(`Выбран демо-тариф «${value}». Оплаты нет.`);
-    render();
     return;
   }
   if (action === 'close-period') {
@@ -566,7 +571,7 @@ document.addEventListener('click', (event) => {
   if (action === 'reset') {
     confirmation(
       'Сбросить тестовые изменения?',
-      'Будут восстановлены исходные вымышленные товары, операции, планы и задачи. Рабочие данные не затрагиваются.',
+      'Будут восстановлены исходные вымышленные товары, операции и планы. Рабочие данные не затрагиваются.',
       'reset',
     );
     return;
@@ -600,6 +605,7 @@ document.addEventListener('click', (event) => {
       query = '';
       cabinet = 'all';
       period = 'month';
+      heatFilters = {};
     }
     if (kind === 'post-operation' || kind === 'reverse-operation') {
       const o = state.operations.find((o) => o.id === id);
@@ -632,6 +638,21 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('change', (event) => {
   const el = event.target;
+  if (el.closest('#heat-filters')) {
+    if (['brand', 'category'].includes(el.name)) {
+      const form = el.closest('form');
+      const filters = heatmapFilters(state, cabinet, Object.fromEntries(new FormData(form)));
+      form.elements.sku.innerHTML =
+        '<option value="">Все артикулы</option>' +
+        filters.products
+          .map(
+            (p) =>
+              `<option value="${p.id}" ${p.id === filters.sku ? 'selected' : ''}>${esc(p.sku)} · ${esc(p.name)}</option>`,
+          )
+          .join('');
+    }
+    return;
+  }
   if (el.id === 'cabinet-filter') {
     cabinet = el.value;
     segment = '';
@@ -696,6 +717,16 @@ document.addEventListener('submit', (event) => {
   event.preventDefault();
   if (!f.reportValidity()) return;
   const data = Object.fromEntries(new FormData(f));
+  if (f.id === 'heat-filters') {
+    if (data.from > data.to) {
+      f.querySelector('.form-error').textContent = 'Дата начала не может быть позже даты окончания.';
+      return;
+    }
+    heatFilters = heatmapFilters(state, cabinet, data);
+    navigate('analytics/heatmap');
+    render();
+    return;
+  }
   if (f.id === 'ai-form') {
     aiAnswer(data.question.trim());
     return;
@@ -727,8 +758,6 @@ document.addEventListener('submit', (event) => {
   }
   if (kind === 'operation')
     state.operations.unshift({ ...data, id: uid('op'), amount: Number(data.amount), status: 'draft' });
-  if (kind === 'task')
-    state.tasks.unshift({ ...data, title: data.title.trim(), id: uid('task'), status: 'open' });
   if (kind === 'supply') {
     const p = state.products.find((p) => p.id === data.product);
     state.supplies.unshift({
