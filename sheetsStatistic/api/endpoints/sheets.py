@@ -1415,11 +1415,9 @@ async def refresh_date_dependent_sheets_for_spreadsheet(spreadsheet_id: str) -> 
             lambda sid: refresh_rnp_sku_sheet_for_spreadsheet(
                 sid,
                 builder=builder,
-                # Don't pass date_from/date_to here — RnpSkuBuilder reads
-                # the period from 'Дата!B3:C3' itself and clamps it to
-                # the selected month. Master's _read_date_config returns
-                # (start_of_selected_month, today-1), which would let us
-                # paint May's tail onto the April sheet. Bug fix 2026-05-17.
+                # Use the same analytics-base-clamped period as store/cluster.
+                date_from=date_from,
+                date_to=date_to,
                 warehouse_names_override=warehouse_names,
                 sheet_ids=sheet_ids,
             ),
