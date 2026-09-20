@@ -8,6 +8,9 @@
 - Health: `https://api.primeseller.ru/sheets-api/health`.
 - The apex website and future web-app API are not deployed by this change.
 
+The landing was subsequently prepared on this server, separately from the API;
+its public DNS switch and HTTPS are pending. See [LANDING.md](LANDING.md).
+
 DNS was verified locally and API DNS resolution was verified on both servers.
 The bot host has no public HTTP application: both bots use Telegram polling and
 the existing restricted SSH tunnel to the worker. Its domain is reserved for
