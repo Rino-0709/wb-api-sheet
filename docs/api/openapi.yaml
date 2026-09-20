@@ -1553,8 +1553,7 @@ paths:
       tags:
       - Cabinets
       summary: Validate WB key and connect cabinet
-      description: No Google spreadsheet required. Duplicate seller checked after validation; job errors use same catalog.
-        Secret never echoed.
+      description: No Google spreadsheet required. Verified seller identity is globally unique across the service, including inactive connections. Reuse an authorized existing connection for the same owner; never start a second WB collection. A different owner receives CABINET_ALREADY_CONNECTED without disclosure of the existing owner's identity or resources. Secret never echoed.
       security:
       - Session: []
         CsrfCookie: []
@@ -18624,7 +18623,7 @@ components:
     Error409:
       description: 'VERSION_CONFLICT: Body expected_version conflict; IDEMPOTENCY_CONFLICT: Same key with different request;
         REQUEST_IN_PROGRESS: Same mutation is still running; INVALID_STATE: Operation invalid for current state; SELLER_MISMATCH:
-        Replacement key identifies another seller; CABINET_ALREADY_CONNECTED: Seller already exists in this organization;
+        Replacement key identifies another seller; CABINET_ALREADY_CONNECTED: Seller connection already exists in the service; never disclose the existing owner or their resources;
         PLAN_PUBLICATION_CONFLICT: Published plan changed; PERIOD_CLOSED: Financial period closed; DATA_INCOMPLETE: Data not
         complete for finalization; SYNC_SOURCE_LOCKED: Editing still assigned to spreadsheet; DUPLICATE_SOURCE: Business source
         was already posted; AI_BUDGET_EXCEEDED: Organization AI budget exhausted; LAST_OWNER: Cannot remove last owner; INSUFFICIENT_STOCK:
@@ -18854,7 +18853,7 @@ x-error-codes:
     REQUEST_IN_PROGRESS: Same mutation is still running
     INVALID_STATE: Operation invalid for current state
     SELLER_MISMATCH: Replacement key identifies another seller
-    CABINET_ALREADY_CONNECTED: Seller already exists in this organization
+    CABINET_ALREADY_CONNECTED: Seller connection already exists in the service; never disclose the existing owner or their resources
     PLAN_PUBLICATION_CONFLICT: Published plan changed
     PERIOD_CLOSED: Financial period closed
     DATA_INCOMPLETE: Data not complete for finalization

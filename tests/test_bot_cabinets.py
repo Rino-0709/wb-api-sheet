@@ -127,6 +127,48 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("https://", str(self.target.answer.await_args))
 
 
+    async def test_duplicate_seller_shows_safe_message_and_clears_state(self):
+        from services.backend_service import SheetCreationResult
+        await self.state.set_state(key_input.KeyInputStates.waiting_for_key)
+        await self.state.update_data(cabinet_name="Shop")
+        message = SimpleNamespace(
+            text="test-token", date=datetime.now(timezone.utc), answer=AsyncMock(), delete=AsyncMock(),
+            from_user=SimpleNamespace(id=202, first_name="Test", last_name=None, username=None),
+        )
+        result = SheetCreationResult(success=False, error="foreign private details", error_code="CABINET_ALREADY_CONNECTED")
+        with patch.object(key_input._backend, "create_sheet", AsyncMock(return_value=result)):
+            with patch.object(key_input, "is_valid_wb_api_key", return_value=True):
+                await key_input.handle_wb_key(message, self.state, has_active_subscription=True)
+        reply = message.answer.await_args.args[0]
+        self.assertEqual(reply, "Этот кабинет уже подключён к сервису. Для восстановления доступа или переноса обратитесь в поддержку.")
+        self.assertNotIn("foreign", reply)
+        self.assertIsNone(await self.state.get_state())
+        self.assertEqual(await self.state.get_data(), {})
+        message.delete.assert_awaited_once()
+
+    async def test_backend_client_parses_only_typed_duplicate_conflict(self):
+        import json
+        from services.backend_service import BackendService
+        from unittest.mock import MagicMock
+        for status, detail, expected in [
+            (409, {"code": "CABINET_ALREADY_CONNECTED", "message": "private"}, "CABINET_ALREADY_CONNECTED"),
+            (409, "Key belongs to a different cabinet", None),
+            (500, {"code": "CABINET_ALREADY_CONNECTED"}, None),
+        ]:
+            with self.subTest(status=status, detail=detail):
+                response = SimpleNamespace(status=status, text=AsyncMock(return_value=json.dumps({"detail": detail})))
+                request = MagicMock()
+                request.__aenter__ = AsyncMock(return_value=response)
+                request.__aexit__ = AsyncMock(return_value=False)
+                backend = BackendService()
+                backend._session = SimpleNamespace(post=MagicMock(return_value=request))
+                result = await backend.create_sheet(202, "encrypted-test-token", cabinet_name="Shop")
+                self.assertFalse(result.success)
+                self.assertEqual(result.error_code, expected)
+                if expected:
+                    self.assertNotIn("private", result.error)
+
+
 @unittest.skipUnless(os.getenv("CABINET_TEST_DB_URL"), "Set disposable local CABINET_TEST_DB_URL")
 class CabinetDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

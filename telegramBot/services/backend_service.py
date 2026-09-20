@@ -10,6 +10,7 @@ All requests carry an ``X-API-Key`` header for simple authentication.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from typing import Optional
 
@@ -28,6 +29,7 @@ class SheetCreationResult:
     cabinet_name: str | None = None
     link_available_at: str | None = None
     error: Optional[str] = None
+    error_code: str | None = None
 
 
 @dataclass
@@ -149,6 +151,17 @@ class BackendService:
                     )
                 else:
                     text = await resp.text()
+                    try:
+                        payload = json.loads(text)
+                        detail = payload.get("detail") if isinstance(payload, dict) else None
+                    except ValueError:
+                        detail = None
+                    if resp.status == 409 and isinstance(detail, dict) and detail.get("code") == "CABINET_ALREADY_CONNECTED":
+                        return SheetCreationResult(
+                            success=False,
+                            error="Cabinet already connected",
+                            error_code="CABINET_ALREADY_CONNECTED",
+                        )
                     logger.error(
                         f"Backend error {resp.status} for user_id={user_id}: {text}"
                     )

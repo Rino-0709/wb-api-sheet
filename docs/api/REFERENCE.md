@@ -4854,7 +4854,7 @@ Owner, recent authentication, explicit all-product confirmation. Never called fo
 | 409 | `REQUEST_IN_PROGRESS` | Same mutation is still running |
 | 409 | `INVALID_STATE` | Operation invalid for current state |
 | 409 | `SELLER_MISMATCH` | Replacement key identifies another seller |
-| 409 | `CABINET_ALREADY_CONNECTED` | Seller already exists in this organization |
+| 409 | `CABINET_ALREADY_CONNECTED` | Seller connection already exists in the service; never disclose the existing owner or their resources |
 | 409 | `PLAN_PUBLICATION_CONFLICT` | Published plan changed |
 | 409 | `PERIOD_CLOSED` | Financial period closed |
 | 409 | `DATA_INCOMPLETE` | Data not complete for finalization |

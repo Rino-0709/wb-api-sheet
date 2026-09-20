@@ -144,7 +144,10 @@ class UserSheet(Base):
     """
 
     __tablename__ = "user_sheets"
-    __table_args__ = (UniqueConstraint("telegram_id", "seller_sid", name="uq_cabinet_owner_seller"),)
+    __table_args__ = (
+        UniqueConstraint("telegram_id", "seller_sid", name="uq_cabinet_owner_seller"),
+        UniqueConstraint("seller_sid", name="uq_cabinet_seller"),
+    )
 
     cabinet_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     seller_sid: Mapped[str | None] = mapped_column(String(128), nullable=True)

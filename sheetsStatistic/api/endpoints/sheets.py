@@ -452,10 +452,19 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             raise HTTPException(400, "Не удалось проверить кабинет WB. Проверьте ключ и права; при ограничении WB повторите позже.") from None
         if existing is not None and existing.seller_sid != seller_sid:
             raise HTTPException(409, "Этот ключ принадлежит другому кабинету WB. Старый ключ не изменён.")
+        # Owner locks do not serialize different customers adding the same seller.
+        # Hold this seller lock through commit, before any Drive or job side effects.
+        await _lock_seller(session, seller_sid)
+        registered = (await session.execute(
+            select(UserSheet).where(UserSheet.seller_sid == seller_sid)
+        )).scalar_one_or_none()
+        if registered is not None and registered.telegram_id != telegram_id:
+            raise HTTPException(409, detail={
+                "code": "CABINET_ALREADY_CONNECTED",
+                "message": "Этот кабинет уже подключён к сервису. Для восстановления доступа или переноса обратитесь в поддержку.",
+            })
         if existing is None:
-            existing = (await session.execute(
-                select(UserSheet).where(UserSheet.telegram_id == telegram_id, UserSheet.seller_sid == seller_sid)
-            )).scalar_one_or_none()
+            existing = registered
             if existing is not None:
                 # A retried add must not silently rotate an existing cabinet's key.
                 return _created_response(existing, existing_sheet=True)
@@ -570,6 +579,14 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
 
 async def _lock_owner(session, telegram_id: int) -> None:
     await session.execute(text("SELECT pg_advisory_xact_lock(:owner)"), {"owner": telegram_id})
+
+
+async def _lock_seller(session, seller_sid: str) -> None:
+    # Two-int advisory keys use a separate namespace from the bigint owner keys.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(81723, hashtext(:seller))"),
+        {"seller": seller_sid},
+    )
 
 
 async def _owned_cabinet(session, telegram_id: int, cabinet_id: int | None):

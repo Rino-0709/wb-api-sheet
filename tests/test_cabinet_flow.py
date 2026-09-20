@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.exc import IntegrityError
 
 from api.endpoints import sheets
 from database.models import Base, UserSheet, ClientAccount, CabinetNotification, ClientSyncProgress
@@ -235,6 +236,121 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
         a, b = await asyncio.gather(self.create(), self.create())
         self.assertEqual(a.cabinet_id, b.cabinet_id)
         self.assertEqual(self.copy.await_count, 1)
+
+
+    async def test_other_owner_cannot_add_active_or_inactive_seller(self):
+        cabinet = await self.create()
+        async with self.session() as db:
+            original = (await db.get(UserSheet, cabinet.cabinet_id)).wb_api_key_encrypted
+        for active, key in [(True, "key-a"), (True, "different-token"), (False, "another-token")]:
+            async with self.session() as db:
+                (await db.get(UserSheet, cabinet.cabinet_id)).is_active = active
+            with self.assertRaises(sheets.HTTPException) as raised:
+                await self.create(owner=202, key=key, name="Other customer")
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertEqual(raised.exception.detail, {
+                "code": "CABINET_ALREADY_CONNECTED",
+                "message": "Этот кабинет уже подключён к сервису. Для восстановления доступа или переноса обратитесь в поддержку.",
+            })
+        self.assertEqual(self.copy.await_count, 1)
+        self.assertEqual(self.schedule.await_count, 1)
+        async with self.session() as db:
+            row = (await db.execute(select(UserSheet))).scalar_one()
+            self.assertEqual(row.wb_api_key_encrypted, original)
+            self.assertEqual(row.telegram_id, 101)
+            self.assertEqual(len((await db.scalars(select(ClientAccount))).all()), 1)
+            self.assertEqual(len((await db.scalars(select(CabinetNotification))).all()), 1)
+        # A different seller remains available to the other owner.
+        await self.create(owner=202, sid="seller_b")
+
+    async def test_same_owner_new_token_add_is_idempotent_and_explicit_rotation_works(self):
+        cabinet = await self.create()
+        async with self.session() as db:
+            original = (await db.get(UserSheet, cabinet.cabinet_id)).wb_api_key_encrypted
+        duplicate = await self.create(key="new-token")
+        self.assertEqual(duplicate.cabinet_id, cabinet.cabinet_id)
+        async with self.session() as db:
+            self.assertEqual((await db.get(UserSheet, cabinet.cabinet_id)).wb_api_key_encrypted, original)
+        await self.create(cabinet_id=cabinet.cabinet_id, key="new-token")
+        async with self.session() as db:
+            self.assertNotEqual((await db.get(UserSheet, cabinet.cabinet_id)).wb_api_key_encrypted, original)
+        self.assertEqual(self.copy.await_count, 1)
+
+    async def test_concurrent_different_owners_create_only_one_connection(self):
+        verified = asyncio.Event()
+        arrivals = 0
+        async def verify():
+            nonlocal arrivals
+            arrivals += 1
+            if arrivals == 2:
+                verified.set()
+            await verified.wait()
+            return "seller_a"
+        self.verify.side_effect = verify
+        results = await asyncio.wait_for(asyncio.gather(
+            self.create(owner=101), self.create(owner=202, key="different-token"),
+            return_exceptions=True,
+        ), timeout=15)
+        errors = [r for r in results if isinstance(r, Exception)]
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], sheets.HTTPException)
+        self.assertEqual(errors[0].status_code, 409)
+        self.assertEqual(errors[0].detail["code"], "CABINET_ALREADY_CONNECTED")
+        self.assertEqual(self.copy.await_count, 1)
+        self.assertEqual(self.schedule.await_count, 1)
+
+    async def test_database_blocks_duplicate_without_api(self):
+        await self.create()
+        with self.assertRaises(IntegrityError):
+            async with self.session() as db:
+                db.add(UserSheet(telegram_id=202, seller_sid="seller_a", is_active=False))
+                await db.flush()
+
+    async def test_global_seller_migration_preserves_rows_and_is_repeatable(self):
+        cabinet = await self.create()
+        async with self.engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE user_sheets DROP CONSTRAINT uq_cabinet_seller"))
+        async with self.session() as db:
+            db.add_all([UserSheet(telegram_id=202), UserSheet(telegram_id=303)])
+        async with self.engine.begin() as conn:
+            await conn.run_sync(_upgrade_global_seller)
+            await conn.run_sync(_upgrade_global_seller)
+        async with self.session() as db:
+            rows = (await db.scalars(select(UserSheet))).all()
+            self.assertEqual(len(rows), 3)
+            self.assertEqual((await db.get(UserSheet, cabinet.cabinet_id)).seller_sid, "seller_a")
+        with self.assertRaises(IntegrityError):
+            async with self.session() as db:
+                db.add(UserSheet(telegram_id=404, seller_sid="seller_a"))
+                await db.flush()
+
+    async def test_global_seller_migration_stops_on_duplicates_without_data_loss(self):
+        await self.create()
+        async with self.engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE user_sheets DROP CONSTRAINT uq_cabinet_seller"))
+        async with self.session() as db:
+            db.add(UserSheet(telegram_id=202, seller_sid="seller_a", is_active=False))
+        with self.assertRaisesRegex(RuntimeError, "existing duplicate seller_sid"):
+            async with self.engine.begin() as conn:
+                await conn.run_sync(_upgrade_global_seller)
+        async with self.session() as db:
+            rows = (await db.scalars(select(UserSheet))).all()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual({r.telegram_id for r in rows}, {101, 202})
+            self.assertEqual({r.seller_sid for r in rows}, {"seller_a"})
+
+
+def _upgrade_global_seller(connection):
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    path = Path(__file__).parents[1] / "sheetsStatistic/alembic/versions/20260920_01_unique_seller.py"
+    spec = importlib.util.spec_from_file_location("global_seller_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
 
 
 if __name__ == "__main__":

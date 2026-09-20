@@ -318,7 +318,7 @@ current_version и retry_after_seconds необязательны и появл�
 | 404 | NOT_FOUND | Ресурс не существует либо скрыт областью доступа |
 | 405 | METHOD_NOT_ALLOWED | Исправить HTTP-метод; сервер возвращает Allow |
 | 409 | VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, REQUEST_IN_PROGRESS, INVALID_STATE | Разрешить конфликт; автоматически ждать только REQUEST_IN_PROGRESS |
-| 409 | SELLER_MISMATCH, CABINET_ALREADY_CONNECTED, PLAN_PUBLICATION_CONFLICT | Выбрать верный кабинет/план, не заменять чужую привязку |
+| 409 | SELLER_MISMATCH, CABINET_ALREADY_CONNECTED, PLAN_PUBLICATION_CONFLICT | Выбрать верный кабинет/план, не заменять чужую привязку; повтор продавца проверяется глобально, не только внутри организации |
 | 409 | PERIOD_CLOSED, DATA_INCOMPLETE, SYNC_SOURCE_LOCKED, DUPLICATE_SOURCE | Устранить предметное ограничение, не повторять автоматически |
 | 409 | AI_BUDGET_EXCEEDED, LAST_OWNER, INSUFFICIENT_STOCK, INTEGRATION_IN_USE | Показать конкретную причину и безопасное следующее действие |
 | 410 | CHALLENGE_EXPIRED, INVITATION_EXPIRED, SNAPSHOT_EXPIRED, DOWNLOAD_EXPIRED | Создать новый допустимый challenge/снимок/экспорт или приглашение |
@@ -348,6 +348,13 @@ jitter, максимум 3 сетевые попытки, с соблюдени�
 ## 7. Правила предметных областей
 
 ### 7.1. Товары, кабинеты и источники
+
+Один проверенный продавец WB имеет одно подключение и один сбор данных на весь
+сервис. Свой кабинет таблицы связывается с сайтом, командный доступ выдаётся правами.
+При чужой привязке возвращается `CABINET_ALREADY_CONNECTED` без сведений о владельце.
+Деактивация не освобождает кабинет. Для текущего API таблиц действует формат
+`detail.code`, а для будущего web API остаётся `error.code` из этого контракта.
+[Правила и миграция существующих подключений](CABINET_SELLER_UNIQUENESS.md).
 
 Product представляет вариант товара. Строковый nm_id не равен product_id;
 vendor_code не гарантирует уникальность. Канонический ключ варианта связывается

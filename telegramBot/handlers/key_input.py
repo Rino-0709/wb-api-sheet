@@ -158,6 +158,14 @@ async def handle_wb_key(
     )
 
     if not result.success:
+        if getattr(result, "error_code", None) == "CABINET_ALREADY_CONNECTED":
+            await state.clear()
+            await message.answer(
+                "Этот кабинет уже подключён к сервису. "
+                "Для восстановления доступа или переноса обратитесь в поддержку.",
+                reply_markup=main_menu_kb(),
+            )
+            return
         logger.error(
             f"Backend failed to create sheet for user_id={user_id}: {result.error}"
         )
