@@ -11,6 +11,7 @@ FSM state: KeyInputStates.waiting_for_key
 from __future__ import annotations
 
 from html import escape
+from datetime import datetime, timedelta, timezone
 
 from aiogram import F, Router
 from aiogram.filters import StateFilter
@@ -158,6 +159,32 @@ async def handle_wb_key(
     )
 
     if not result.success:
+        if getattr(result, "error_code", None) in {"WB_IDENTITY_RATE_LIMITED", "WB_IDENTITY_UNAVAILABLE"}:
+            retry_text = "Попробуйте позже."
+            try:
+                retry_at = datetime.fromisoformat(result.retry_at)
+                if retry_at.tzinfo is not None:
+                    # Round up to a minute so the displayed retry is never too early.
+                    retry_at = retry_at.astimezone(timezone(timedelta(hours=3)))
+                    if retry_at.second or retry_at.microsecond:
+                        retry_at = (retry_at + timedelta(minutes=1)).replace(second=0, microsecond=0)
+                    retry_text = "Повторите после " + retry_at.strftime("%d.%m.%Y в %H:%M") + " (МСК)."
+            except (TypeError, ValueError, OverflowError):
+                pass
+            reason = (
+                "Проверка кабинета временно отложена из-за ограничения частоты запросов WB."
+                if result.error_code == "WB_IDENTITY_RATE_LIMITED"
+                else "Сервис WB временно недоступен для проверки кабинета."
+            )
+            unchanged = "Старый ключ и таблица не изменены." if data.get("cabinet_id") else "Кабинет пока не добавлен."
+            await state.clear()
+            await message.answer(
+                reason + "\n\n" + retry_text + "\n"
+                "Это не означает, что ключ неверный. Перевыпускать его из-за этого сообщения не нужно.\n\n"
+                + unchanged + " Позже повторите действие и отправьте тот же ключ. Автоматической повторной попытки нет.",
+                reply_markup=main_menu_kb(),
+            )
+            return
         if getattr(result, "error_code", None) == "CABINET_ALREADY_CONNECTED":
             await state.clear()
             await message.answer(
@@ -177,7 +204,7 @@ async def handle_wb_key(
                 "Мы уже знаем об этой проблеме. Попробуйте позже или напишите в поддержку."
             )
         else:
-            user_error = escape(raw_error)
+            user_error = "Не удалось выполнить запрос. Попробуйте позже или обратитесь в поддержку."
         await message.answer(
             ("<b>Не удалось обновить ключ.</b>\n\n" if data.get("cabinet_id") else "<b>Не удалось создать таблицу.</b>\n\n")
             + f"Причина: {user_error}\n\n"

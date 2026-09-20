@@ -30,6 +30,7 @@ class SheetCreationResult:
     link_available_at: str | None = None
     error: Optional[str] = None
     error_code: str | None = None
+    retry_at: str | None = None
 
 
 @dataclass
@@ -156,6 +157,13 @@ class BackendService:
                         detail = payload.get("detail") if isinstance(payload, dict) else None
                     except ValueError:
                         detail = None
+                    expected_code = {429: "WB_IDENTITY_RATE_LIMITED", 503: "WB_IDENTITY_UNAVAILABLE"}.get(resp.status)
+                    if expected_code and isinstance(detail, dict) and detail.get("code") == expected_code:
+                        return SheetCreationResult(
+                            success=False, error="WB identity verification deferred",
+                            error_code=expected_code,
+                            retry_at=detail.get("retry_at") if isinstance(detail.get("retry_at"), str) else None,
+                        )
                     if resp.status == 409 and isinstance(detail, dict) and detail.get("code") == "CABINET_ALREADY_CONNECTED":
                         return SheetCreationResult(
                             success=False,

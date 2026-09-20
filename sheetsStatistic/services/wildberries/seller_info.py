@@ -19,7 +19,7 @@ from pathlib import Path
 from loguru import logger
 
 from config import settings
-from services.wildberries.client import WBClient
+from services.wildberries.client import WBClient, WBRetryLaterError
 from services.wildberries.request_budget import interval
 
 
@@ -44,8 +44,12 @@ class SellerInfoService:
         async with lock:
             cached = self._get_cached()
             if cached is None:
-                if self._recent_attempt():
-                    raise RuntimeError("WB identity check is rate limited; retry later")
+                wait = self._remaining_wait()
+                if wait > 0:
+                    raise WBRetryLaterError(
+                        method="GET", path=self._PATH, status=0,
+                        retry_after_seconds=wait, url=settings.wb_common_base_url + self._PATH,
+                    )
                 cached = await self._fetch_remote()
                 if not str(cached.get("sid") or "").strip():
                     raise ValueError("WB did not return seller identity")
@@ -145,18 +149,19 @@ class SellerInfoService:
             logger.warning(f"SellerInfoService: could not write disk cache ({exc})")
 
     def _recent_attempt(self) -> bool:
+        return self._remaining_wait() > 0
+
+    def _remaining_wait(self) -> float:
         payload = self._read_disk_payload()
         if payload is None:
-            return False
+            return 0.0
         item = payload.get(self._cache_key())
         if not isinstance(item, dict):
-            return False
+            return 0.0
         attempt_ts = float(item.get("attempt_ts", 0) or 0)
         next_allowed_at = float(item.get("next_allowed_at", 0) or 0)
-        return (
-            (time.time() - attempt_ts) < interval(self._api_key, self._PATH)
-            or time.time() < next_allowed_at
-        )
+        deadline = max(attempt_ts + interval(self._api_key, self._PATH), next_allowed_at)
+        return max(0.0, deadline - time.time())
 
     def _write_last_attempt(self) -> None:
         try:

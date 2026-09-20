@@ -154,6 +154,10 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
             (409, {"code": "CABINET_ALREADY_CONNECTED", "message": "private"}, "CABINET_ALREADY_CONNECTED"),
             (409, "Key belongs to a different cabinet", None),
             (500, {"code": "CABINET_ALREADY_CONNECTED"}, None),
+            (429, {"code": "WB_IDENTITY_RATE_LIMITED", "retry_at": "2026-09-21T11:22:16+00:00"}, "WB_IDENTITY_RATE_LIMITED"),
+            (503, {"code": "WB_IDENTITY_UNAVAILABLE"}, "WB_IDENTITY_UNAVAILABLE"),
+            (400, {"code": "WB_IDENTITY_RATE_LIMITED"}, None),
+            (429, "private malformed response", None),
         ]:
             with self.subTest(status=status, detail=detail):
                 response = SimpleNamespace(status=status, text=AsyncMock(return_value=json.dumps({"detail": detail})))
@@ -167,6 +171,58 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.error_code, expected)
                 if expected:
                     self.assertNotIn("private", result.error)
+                if expected == "WB_IDENTITY_RATE_LIMITED":
+                    self.assertEqual(result.retry_at, detail["retry_at"])
+
+    async def test_identity_wait_message_is_safe_and_clears_state(self):
+        from services.backend_service import SheetCreationResult
+        for cabinet_id in (None, 22):
+            for deadline in ("2026-09-21T11:22:16+00:00", None, "bad <private>", "2026-09-21T11:22:16"):
+                with self.subTest(cabinet_id=cabinet_id, deadline=deadline):
+                    await self.state.set_state(key_input.KeyInputStates.waiting_for_key)
+                    await self.state.update_data(cabinet_name="Shop", cabinet_id=cabinet_id)
+                    message = SimpleNamespace(
+                        text="test-token", date=datetime.now(timezone.utc), answer=AsyncMock(), delete=AsyncMock(),
+                        from_user=SimpleNamespace(id=101, first_name="Test", last_name=None, username=None),
+                    )
+                    result = SheetCreationResult(success=False, error="private raw JSON", error_code="WB_IDENTITY_RATE_LIMITED", retry_at=deadline)
+                    with patch.object(key_input._backend, "create_sheet", AsyncMock(return_value=result)), \
+                         patch.object(key_input, "is_valid_wb_api_key", return_value=True):
+                        await key_input.handle_wb_key(message, self.state, has_active_subscription=True)
+                    reply = message.answer.await_args.args[0]
+                    self.assertIn("ограничения частоты запросов WB", reply)
+                    self.assertIn("Старый ключ и таблица не изменены." if cabinet_id else "Кабинет пока не добавлен.", reply)
+                    if deadline == "2026-09-21T11:22:16+00:00":
+                        self.assertIn("21.09.2026 в 14:23 (МСК)", reply)
+                    else:
+                        self.assertIn("Попробуйте позже.", reply)
+                    self.assertNotIn("private", reply)
+                    self.assertNotIn("JSON", reply)
+                    self.assertIsNone(await self.state.get_state())
+                    self.assertEqual(await self.state.get_data(), {})
+                    message.delete.assert_awaited_once()
+
+    async def test_temporary_and_unexpected_errors_do_not_expose_backend_details(self):
+        from services.backend_service import SheetCreationResult
+        for code in ("WB_IDENTITY_UNAVAILABLE", None):
+            with self.subTest(code=code):
+                await self.state.set_state(key_input.KeyInputStates.waiting_for_key)
+                await self.state.update_data(cabinet_name="Shop")
+                message = SimpleNamespace(
+                    text="test-token", date=datetime.now(timezone.utc), answer=AsyncMock(), delete=AsyncMock(),
+                    from_user=SimpleNamespace(id=101, first_name="Test", last_name=None, username=None),
+                )
+                result = SheetCreationResult(success=False, error='Backend returned 500: {"private": "secret"}', error_code=code)
+                with patch.object(key_input._backend, "create_sheet", AsyncMock(return_value=result)), \
+                     patch.object(key_input, "is_valid_wb_api_key", return_value=True):
+                    await key_input.handle_wb_key(message, self.state, has_active_subscription=True)
+                reply = message.answer.await_args.args[0]
+                self.assertNotIn("private", reply)
+                self.assertNotIn("Backend", reply)
+                if code:
+                    self.assertIn("Сервис WB временно недоступен", reply)
+                    self.assertNotIn("ограничения частоты", reply)
+                self.assertIsNone(await self.state.get_state())
 
 
 @unittest.skipUnless(os.getenv("CABINET_TEST_DB_URL"), "Set disposable local CABINET_TEST_DB_URL")

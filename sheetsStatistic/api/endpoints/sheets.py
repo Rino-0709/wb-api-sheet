@@ -19,6 +19,7 @@ GET /api/v1/sheets/status/{telegram_id}
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import AsyncExitStack
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -69,6 +70,7 @@ from services.backfill_coordinator import run_client_backfill_tick
 from services.client_tasks import cancel_client_tasks, pause_client_tasks
 from tasks.update_job import run_update_for_user
 from services.wildberries.seller_info import SellerInfoService
+from services.wildberries.client import WBRetryLaterError
 from utils.encryption import decrypt_key
 from utils.date_utils import utc_now
 
@@ -447,6 +449,26 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             existing = await _owned_cabinet(session, telegram_id, body.cabinet_id)
         try:
             seller_sid = await SellerInfoService(decrypt_key(body.wb_api_key_encrypted)).verify_sid()
+        except WBRetryLaterError as exc:
+            wait = exc.retry_after_seconds
+            seconds = max(1, math.ceil(wait)) if math.isfinite(wait) else 86400
+            retry_at = utc_now() + timedelta(seconds=seconds)
+            limited = exc.status in (0, 429)
+            code = "WB_IDENTITY_RATE_LIMITED" if limited else "WB_IDENTITY_UNAVAILABLE"
+            logger.warning(
+                "Seller identity deferred: owner={} upstream_status={} retry_at={}",
+                telegram_id, exc.status, retry_at.isoformat(),
+            )
+            raise HTTPException(
+                429 if limited else 503,
+                detail={
+                    "code": code,
+                    "message": "Проверка кабинета WB временно недоступна. Повторите позже.",
+                    "retry_after_seconds": seconds,
+                    "retry_at": retry_at.isoformat(),
+                },
+                headers={"Retry-After": str(seconds)},
+            ) from None
         except Exception:
             logger.warning("Seller identity verification failed for owner={}", telegram_id)
             raise HTTPException(400, "Не удалось проверить кабинет WB. Проверьте ключ и права; при ограничении WB повторите позже.") from None
