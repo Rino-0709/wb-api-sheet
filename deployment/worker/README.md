@@ -1,5 +1,14 @@
 # Worker service account
 
+## Public API domain (2026-09-20)
+
+Apps Script now uses `https://api.primeseller.ru/sheets-api`. The worker setting
+and both existing workbook URL cells were updated; credentials were not rotated.
+The IP-based endpoint remains live for compatibility. Bot/admin API routes are
+still private behind the SSH tunnel. See [DOMAIN.md](DOMAIN.md) for configuration,
+certificate renewal, checks and rollback. Historical setup notes below describe
+the initial IP deployment; do not rerun `enable-sheets-api.py` to switch domains.
+
 ## Current installation (2026-09-11)
 
 - Confirmed server: `77.91.115.226`, Ubuntu 24.04, PostgreSQL 16.

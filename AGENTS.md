@@ -23,14 +23,16 @@
   documented in `deployment/bots/README.md`. Do not start duplicate local polling.
 - Use the dedicated SSH key at `~/.ssh/wb_rnp_prod_2026`. Password SSH is disabled.
 - PostgreSQL and worker API listen on loopback only. The bot host has a restricted
-  persistent SSH tunnel. Public HTTPS for Apps Script is still pending.
+  persistent SSH tunnel. Apps Script uses `https://api.primeseller.ru/sheets-api`;
+  the old IP-based HTTPS URL remains available for cached workbook configuration.
 - Local recovery files are in `C:\Users\spehl\WBStatistic-Access`, outside Git.
 - The bot host retains one encrypted DB backup; its decryption key is not there.
 - Bots use separate non-owner DB roles and scoped API keys. See the access
   isolation section in `deployment/bots/README.md`; do not restore shared worker
   DB credentials or the sheet-signing key into bot configuration.
-- Grafana runs on RU behind HTTPS at `https://77.91.115.226/`; only monitoring
-  is public, not the worker API. See `monitoring/README.md` for IP certificate
+- Grafana runs on RU behind HTTPS at `https://77.91.115.226/`. Only monitoring and
+  allowlisted workbook API routes are public; bot/admin API routes remain private.
+  See `deployment/worker/DOMAIN.md` for domain setup and `monitoring/README.md` for IP certificate
   renewal, restricted bot metrics SSH and root-only local recovery credentials.
 - Other IP addresses and credentials found in historical files are obsolete and must
   not be used for SSH, deployment, database access, or service configuration.
