@@ -200,6 +200,33 @@ def test_grant_expiration_and_live_revocation(pilot):
     assert client.get(BASE + "/auth/me").status_code == 401
 
 
+def test_non_expiring_grant_remains_scoped_and_revocable(pilot):
+    client, _, path, _ = pilot
+    data = json.loads(path.read_text())
+    data["grants"] = [data["grants"][0]]
+    data["grants"][0]["expires_at"] = None
+    path.write_text(json.dumps(data))
+    assert client.get(BASE + "/auth/me").json()["data"]["expires_at"] is None
+    assert client.get(ORG + "/access").json()["data"]["entitlements"][0]["valid_until"] is None
+    assert client.get(ORG + "/cabinets/cab_2").status_code == 404
+    assert create_report(client, cabinet_ids=["cab_2"]).status_code == 404
+    assert client.get(BASE + "/auth/me", headers={"Authorization": f"Bearer {OTHER_TOKEN}"}).status_code == 401
+    path.write_text('{"grants": []}')
+    assert client.get(BASE + "/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize("invalid", ["missing", "naive"])
+def test_expiry_must_be_explicit_and_timezone_aware(pilot, invalid):
+    client, _, path, _ = pilot
+    data = json.loads(path.read_text())
+    if invalid == "missing":
+        del data["grants"][0]["expires_at"]
+    else:
+        data["grants"][0]["expires_at"] = "2030-01-01T00:00:00"
+    path.write_text(json.dumps(data))
+    assert client.get(BASE + "/auth/me").status_code == 503
+
+
 def test_error_envelope_never_contains_raw_input_or_secrets(pilot):
     client, _, _, _ = pilot
     response = client.post(ORG + "/reports", content='{"secret":"DO_NOT_ECHO", bad', headers={"Content-Type": "application/json"})

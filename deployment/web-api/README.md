@@ -14,7 +14,7 @@
 | Конфигурация | `/etc/primeseller-web/web-api.env`, `grants.json`, root:primeseller-web 0640 |
 | DB role | `primeseller_web_readonly`, максимум 4 подключения, только SELECT разрешённых источников |
 | Новые бизнес-таблицы/миграции | Отсутствуют, никаких INSERT/UPDATE/DELETE |
-| Доступ пилота | 2 раздельных owner scope, 7 дней, SHA-256 ключей в grants.json |
+| Доступ пилота | Один отзываемый бессрочный ключ, только BrandMart (`cab_2`), SHA-256 в grants.json |
 | Резерв первоначальных ключей | `/root/primeseller-web-pilot-access.json`, 0600, не Git |
 
 `provision.py` предназначен **только для первого проверенного развёртывания**.
@@ -35,7 +35,7 @@
 3. Собрать allowlist-архив только `web_api/*.py`, requirements и `deployment/web-api`, без кешей/секретов.
 4. Распаковать в новый release, создать отдельный venv, установить зависимости, запустить `provision.py` от root.
 5. Установить service unit, symlink current, включить только `primeseller-web-api`.
-6. До публичного открытия выполнить localhost smoke: auth, кабинеты обоих владельцев,
+6. До публичного открытия выполнить localhost smoke: auth, только разрешённый кабинет BrandMart,
    каталог, facets, sync-status, отчёт/summary/rows/series, отказ чужому scope, привилегии роли.
 7. Установить nginx snippet `primeseller-web-api.conf`, выполнить `activate_route.py`.
    Он резервирует конфиг домена, добавляет один include, выполняет nginx -t/reload; при ошибке откатывает.
@@ -55,6 +55,18 @@ journalctl -u primeseller-web-api --since '10 minutes ago' --no-pager
 Ротация: новый криптографически случайный ключ, новый SHA-256, явные owner/cabinet_ids/expiry,
 новая защищённая передача только нужному владельцу. Старый plaintext файл не является реестром действующих ключей.
 Не расширять scope автоматически при появлении нового кабинета.
+
+`expires_at` обязателен: явный `null` отключает только проверку срока. Пропущенное поле или
+дата без часового пояса считаются ошибкой конфигурации. Production-сессии это не меняет.
+`restrict_brandmart.py` выполняет разовую ротацию прежних двух ключей в один новый,
+проверяет cabinet/owner чтением БД, атомарно заменяет grants.json и файл выдачи.
+Старые ключи после замены получают 401; папка резервной копии root-only содержит уже отозванные доступы.
+Не восстанавливать прежний grants.json при откате кода: это повторно включит отозванные ключи.
+Версия кода до поддержки null не совместима с текущим бессрочным допуском.
+После ротации 01.10.2026 проверены: BrandMart-only список/отчёт и SQL-сверка,
+отказ всем пяти прочим кабинетам, 401 для обоих старых ключей, GET/POST из Chrome.
+28 web-тестов и 245 backend-тестов прошли (3 backend-теста пропущены).
+Worker таблиц остался с тем же PID, его health возвращает 200.
 
 Откат первого запуска: восстановить `/etc/nginx/sites-available/primeseller-api` из
 `/root/primeseller-api-before-web-<timestamp>.conf`, проверить `nginx -t`, reload nginx,

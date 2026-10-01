@@ -50,9 +50,12 @@ async def main():
             assert me["organization_ids"] == [account["organization_id"]]
             cabinets = request(root + "/cabinets", token)["items"]
             assert [c["id"] for c in cabinets] == account["cabinet_ids"]
-            other = next(a for a in accounts if a != account)
-            request("/organizations/" + other["organization_id"] + "/cabinets", token, expected=404)
-            request(root + "/cabinets/" + other["cabinet_ids"][0], token, expected=404)
+            other = next((a for a in accounts if a != account), None)
+            request("/organizations/" + (other["organization_id"] if other else "org_forbidden") + "/cabinets", token, expected=404)
+            denied_cabinet = other["cabinet_ids"][0] if other else "cab_1"
+            assert denied_cabinet not in account["cabinet_ids"]
+            request(root + "/cabinets/" + denied_cabinet, token, expected=404)
+            assert me["expires_at"] == account["expires_at"]
             for cabinet in cabinets:
                 path = root + "/cabinets/" + cabinet["id"]
                 products = request(path + "/products?limit=2", token)
@@ -77,7 +80,8 @@ async def main():
                 cells = request(report_path + "/summary", token)["cells"]
                 request(report_path + "/rows?limit=2&sort=orders_amount&direction=desc", token)
                 request(report_path + "/series", token)
-                request("/organizations/" + other["organization_id"] + "/reports/" + report["id"], other["token"], expected=404)
+                if other:
+                    request("/organizations/" + other["organization_id"] + "/reports/" + report["id"], other["token"], expected=404)
                 raw = await conn.fetchrow("""
                     SELECT sum(f.order_count) AS qty, sum(f.order_sum::numeric) AS amount
                     FROM public.funnel_daily f JOIN public.user_sheets s USING(spreadsheet_id)
@@ -87,7 +91,7 @@ async def main():
                 assert Decimal(cells["orders_amount"]["value"]) == raw["amount"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 assert cells["operational_profit"]["value"] is None
                 print(cabinet["id"], "catalog/facets/report/SQL totals/isolation: OK", "products:", products["total"], "date:", day)
-        print("Read-only privileges and both owner scopes: OK")
+        print("Read-only privileges and configured access scopes: OK")
     finally:
         await conn.close()
 

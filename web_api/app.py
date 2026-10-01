@@ -28,7 +28,7 @@ BASE = "/api/web/v1"
 O = BASE + "/organizations/{organization_id}"
 C = O + "/cabinets/{cabinet_id}"
 logger = logging.getLogger("primeseller_web")
-bearer = HTTPBearer(auto_error=False, description="Temporary, cabinet-scoped read-only pilot token; never a WB key.")
+bearer = HTTPBearer(auto_error=False, description="Cabinet-scoped read-only pilot token; never a WB key. Explicit expires_at=null means no expiration, but access can be revoked.")
 
 
 def create_app(settings: Settings | None = None, repository=None) -> FastAPI:

@@ -23,7 +23,8 @@ class Grant(BaseModel):
     display_name: str
     owner_telegram_id: int
     cabinet_ids: list[int] = Field(min_length=1, max_length=100)
-    expires_at: datetime
+    # Required field: explicit null permits non-expiring pilot access.
+    expires_at: datetime | None
 
 
 def authenticate(token: str | None, path: Path) -> Grant:
@@ -33,13 +34,13 @@ def authenticate(token: str | None, path: Path) -> Grant:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         grants = [Grant.model_validate(row) for row in data["grants"]]
-        if any(g.expires_at.tzinfo is None for g in grants):
+        if any(g.expires_at is not None and g.expires_at.tzinfo is None for g in grants):
             raise ValueError("Grant expiry must include timezone")
     except (OSError, ValueError, KeyError, TypeError):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "Access configuration is unavailable.") from None
     for grant in grants:
         if hmac.compare_digest(grant.token_sha256, digest):
-            if grant.expires_at <= datetime.now(timezone.utc):
+            if grant.expires_at is not None and grant.expires_at <= datetime.now(timezone.utc):
                 raise ApiError(401, "SESSION_EXPIRED", "The pilot access has expired.")
             return grant
     raise ApiError(401, "AUTH_REQUIRED", "Invalid pilot access token.")

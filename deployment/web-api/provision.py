@@ -12,7 +12,6 @@ import pwd
 import secrets
 import socket
 import subprocess
-from datetime import datetime, timedelta, timezone
 
 ROLE = "primeseller_web_readonly"
 CONFIG = Path("/etc/primeseller-web")
@@ -43,15 +42,15 @@ def main():
         raise SystemExit("Unexpected host/user; no changes made.")
     if CONFIG.exists() or ACCESS.exists() or sql(f"SELECT 1 FROM pg_roles WHERE rolname='{ROLE}'"):
         raise SystemExit("Existing provisioning found; refusing to replace credentials.")
-    if sql("SELECT count(*) FROM public.user_sheets") != "6":
-        raise SystemExit("Cabinet set changed; re-review access scopes before provisioning.")
+    if sql("SELECT cabinet_name FROM public.user_sheets WHERE id=2").casefold() != "brandmart":
+        raise SystemExit("Cabinet 2 is not BrandMart; review before provisioning.")
     owners = json.loads(sql("""
         SELECT json_agg(t) FROM (
           SELECT telegram_id AS owner, min(id) AS reference, array_agg(id ORDER BY id) AS cabinets
-          FROM public.user_sheets GROUP BY telegram_id ORDER BY min(id)
+          FROM public.user_sheets WHERE id=2 GROUP BY telegram_id ORDER BY min(id)
         ) t
     """))
-    if [o["cabinets"] for o in owners] != [[1, 2], [3, 4, 5, 6]]:
+    if [o["cabinets"] for o in owners] != [[2]]:
         raise SystemExit("Owner scopes changed; review before granting access.")
     try:
         user = pwd.getpwnam("primeseller-web")
@@ -61,7 +60,7 @@ def main():
         user = pwd.getpwnam("primeseller-web")
     password = secrets.token_hex(32)
     cursor_secret = secrets.token_hex(32)
-    expires = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    expires = None
     grants, access = [], []
     for owner in owners:
         token = secrets.token_urlsafe(48)
@@ -95,7 +94,7 @@ def main():
       COMMIT;
     """)
     sql(Path(__file__).with_name("readonly_privileges.sql").read_text())
-    print("Provisioned read-only role and two isolated 7-day access grants. Secrets were NOT printed.")
+    print("Provisioned read-only role and one non-expiring BrandMart grant. Secrets were NOT printed.")
 
 
 if __name__ == "__main__":

@@ -12,17 +12,19 @@
 - Swagger UI: `https://api.primeseller.ru/api/web/v1/docs`.
 - Машиночитаемые DTO: `https://api.primeseller.ru/api/web/v1/openapi.json`.
 - Публичны только `/health`, `/meta`, документация. Бизнес-данные требуют `Authorization: Bearer <pilot-token>`.
-- Временные ключи действуют 7 дней с выпуска. Два владельца получают отдельные ключи и организации.
+- Для тестирования выдан один бессрочный ключ только для BrandMart (`cab_2`). Прежние два ключа отозваны.
+- `expires_at: null` в файле доступа и `/auth/me`, `valid_until: null` в `/access` означают отсутствие срока, а не отсутствие проверки доступа. Ключ можно отозвать в любой момент.
 - Ключ пилота НЕ является ключом WB, общим ключом worker или входом через Telegram.
 - CORS разрешает любой Origin, но **без cookie credentials**. Использовать `credentials: 'omit'` / Axios `withCredentials: false`.
-- Вводить временный ключ вручную в тестовом интерфейсе и держать в памяти вкладки. Не добавлять его в Git, `VITE_*`, URL, localStorage, аналитику или публичный bundle. В Swagger ввести только значение ключа через Authorize.
+- Вводить тестовый ключ вручную в интерфейсе и держать в памяти вкладки. Не добавлять его в Git, `VITE_*`, URL, localStorage, аналитику или публичный bundle. В Swagger ввести только значение ключа через Authorize.
 - Production-вход через новый Telegram-бот и HttpOnly cookie остаётся отдельной задачей. Тогда потребуется явный список frontend-origin; wildcard CORS нельзя переносить в cookie-auth режим.
 
-Начальные ключи находятся **вне репозитория**: на сервере `/root/primeseller-web-pilot-access.json`,
+Текущий ключ находится **вне репозитория**: на сервере `/root/primeseller-web-pilot-access.json`,
 локальная защищённая копия `C:\Users\spehl\WBStatistic-Access\web-api-pilot-access.json`.
 Файл содержит `base_url`, массив `accounts`: `organization_id`, `cabinet_ids`, `token`, `expires_at`.
 Разработчику выдавать только один нужный тестовый scope, не весь файл и не серверные доступы.
-После истечения ключа автоматического продления нет.
+В `accounts` один объект с `cabinet_ids: ["cab_2"]` и `expires_at: null`.
+Бессрочность не делает ключ публичным: при утечке немедленно отозвать и перевыпустить.
 
 Пример клиента (пользователь ввёл `pilotToken`, не вшивать значение в исходники):
 
@@ -140,7 +142,7 @@ ABC-XYZ/тепловая карта как отдельные отчёты, по
 сравнение периодов, карточки всех вариантов, команды синхронизации, новый Telegram-вход/оплата.
 Не изображать эти функции работающими в тестовом frontend. Показывать объяснение из `/access`, а не бесконечный retry.
 `version=1` у справочников является заглушкой read-only профиля, НЕ пригоден для optimistic locking будущих PATCH.
-DTO организаций пока без created_at/updated_at. Использовать OpenAPI этого профиля, не старый `docs/api/openapi.yaml`.
+DTO организаций пока без created_at/updated_at; срок пилотного доступа может быть null (production cookie-сессии по-прежнему конечны). Использовать OpenAPI этого профиля, не старый `docs/api/openapi.yaml`.
 
 ## Ошибки и ограничения
 
