@@ -1,0 +1,24 @@
+[Unit]
+Description=Prime Seller website client bot (NOT the Sheets bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pswebbot
+Group=pswebbot
+WorkingDirectory=/opt/primeseller-web-bot/current
+ExecStart=/opt/primeseller-web-bot/venv/bin/python -m web_bot.main --env-file /etc/primeseller-web-bot/web-client-bot.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+CapabilityBoundingSet=
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
