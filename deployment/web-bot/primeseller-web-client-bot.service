@@ -16,7 +16,12 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+PrivateDevices=true
+InaccessiblePaths=/opt/wbstatistic
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+CPUQuota=25%
+MemoryHigh=192M
 MemoryMax=256M
 TasksMax=32
 

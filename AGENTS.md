@@ -17,8 +17,12 @@
 
 - The user-confirmed DB/worker server is `77.91.115.226` (Ubuntu 24.04,
   OS hostname `31562.example.ru`), provisioned on 2026-09-11.
-- Only PostgreSQL and the shortened worker run there. The two bots run on the
+- Only PostgreSQL and the shortened worker run there. The two Sheets bots run on the
   user-confirmed `193.109.69.88` (Ubuntu 24.04, hostname `vm-v3-nano`).
+- The separate website bot `@prime_seller_web_bot` also runs on the bot host since
+  2026-10-01: `primeseller-web-client-bot.service`, user `pswebbot`, its own
+  `/opt/primeseller-web-bot` and `/etc/primeseller-web-bot`. Private backend is
+  disabled; menu/help/support only. See `deployment/web-bot/README.md` for migration.
 - Bot-host SSH key: `~/.ssh/wb_rnp_bots_2026`; production units and setup are
   documented in `deployment/bots/README.md`. Do not start duplicate local polling.
 - Use the dedicated SSH key at `~/.ssh/wb_rnp_prod_2026`. Password SSH is disabled.
