@@ -59,6 +59,7 @@ async def test_partial_page_is_appended_and_returned_for_later_continuation():
             date_to=date(2026, 6, 11),
             start_rrd_id=101,
             return_result=True,
+            single_page=True,
         )
 
     assert isinstance(result, FinanceDetailedSyncResult)

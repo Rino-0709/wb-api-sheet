@@ -380,7 +380,7 @@ async def _load_backfilling_clients() -> list[int]:
             if status == ClientStatus.BACKFILLING:
                 clients.add(int(cabinet_id))
                 continue
-            if (checkpoint_json or {}).get("dirty") or (
+            if (checkpoint_json or {}).get("dirty") or (checkpoint_json or {}).get("possibly_incomplete") or (
                 _checkpoint_status(checkpoint_json) not in {"", "done"}
                 and "dirty" not in (checkpoint_json or {})
             ):
@@ -582,7 +582,8 @@ async def _set_progress(
 
 
 def _progress_done(progress: ClientSyncProgress) -> bool:
-    return str((progress.checkpoint_json or {}).get("status") or "") == "done"
+    checkpoint = progress.checkpoint_json or {}
+    return str(checkpoint.get("status") or "") == "done" and not checkpoint.get("possibly_incomplete")
 
 
 async def _mark_done(client_id: int, stream_key: str, *, last_rows_written: int = 0) -> None:
@@ -1034,26 +1035,30 @@ async def _process_finance_detailed(
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     start_rrd_id = int(progress.cursor_text or progress.cursor_int or 0) if progress else 0
-    basic_snapshot = effective_token_tier(wb_api_key) == WB_TOKEN_BASIC
-    if basic_snapshot:
-        # Each collection is a fresh snapshot, never a continuation of an old page.
+    checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+    if checkpoint.get("possibly_incomplete"):
+        # Old one-page snapshots discarded their cursor. Re-read the same
+        # period using idempotent upserts, without clearing rows or quotas.
         start_rrd_id = 0
-    if current_day > date_to:
+    if current_day > date_to and not checkpoint.get("possibly_incomplete"):
         await _mark_done(client_id, stream_key)
         return False
 
-    checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
-    if start_rrd_id > 0:
+    if checkpoint.get("finance_date_from") and checkpoint.get("finance_date_to"):
         try:
             week_start = date.fromisoformat(str(checkpoint["finance_date_from"]))
             week_end = date.fromisoformat(str(checkpoint["finance_date_to"]))
         except (KeyError, TypeError, ValueError):
-            week_start, week_end = _latest_completed_week_range(date_from, date_to)
+            raise ValueError("Invalid finance continuation period")
     else:
+        if start_rrd_id > 0:
+            raise ValueError("Finance cursor has no associated period")
         week_start, week_end = _latest_completed_week_range(date_from, date_to)
     finance_checkpoint = {
         "finance_date_from": week_start.isoformat(),
         "finance_date_to": week_end.isoformat(),
+        "single_page_snapshot": False,
+        "possibly_incomplete": False,
     }
     try:
         sync_result = await sync_finance_detailed_period_to_db(
@@ -1066,6 +1071,7 @@ async def _process_finance_detailed(
             start_rrd_id=start_rrd_id,
             replace_existing=False,
             return_result=True,
+            single_page=True,
         )
     except FinanceRateLimitBlocked as exc:
         retry_after_seconds = max((exc.wait_until - _utc_now()).total_seconds(), spec.interval_seconds)
@@ -1094,8 +1100,7 @@ async def _process_finance_detailed(
         return False
 
     rows = sync_result.rows_written
-    accepted_snapshot = basic_snapshot and sync_result.stopped_reason == "basic-pagination"
-    if not sync_result.completed and not accepted_snapshot:
+    if not sync_result.completed:
         delay = spec.interval_seconds
         reason = str(sync_result.stopped_reason or "")
         if reason.startswith("retry-after:"):
@@ -1125,11 +1130,7 @@ async def _process_finance_detailed(
         rows_written=rows,
         done=True,
         cursor_text=None,
-        checkpoint_extra={
-            **finance_checkpoint,
-            "single_page_snapshot": basic_snapshot,
-            "possibly_incomplete": accepted_snapshot,
-        },
+        checkpoint_extra=finance_checkpoint,
     )
     return rows > 0
 
@@ -1441,7 +1442,7 @@ async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api
         done_keys = {
             row.stream_key
             for row in progress_rows
-            if str((row.checkpoint_json or {}).get("status") or "") == "done"
+            if _progress_done(row)
         }
         if set(_required_streams()) - done_keys:
             return

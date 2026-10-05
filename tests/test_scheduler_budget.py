@@ -126,6 +126,48 @@ class SchedulerBudgetTests(unittest.IsolatedAsyncioTestCase):
             rows = await db.get_rows("snapshot-sheet", args["date_from"], args["date_to"])
         self.assertEqual({r["rrdId"]: float(r["forPay"]) for r in rows}, {11: 0, 12: 20, 13: 30})
 
+    async def test_finance_resume_log_is_scoped_and_failed_attempt_keeps_previous_page(self):
+        from services.storage import finance_db as storage
+        db = storage.FinanceDbService()
+        window = dict(date_from=date(2026, 9, 1), date_to=date(2026, 9, 7))
+        with patch.object(storage, "get_session", self.session):
+            log_id = await db.log_start("sheet", request_kind="weekly", **window)
+            await db.log_complete(log_id, status="pagination_stopped", rrd_id_to=100)
+            for sheet, kind, dates in [
+                ("other", "weekly", window), ("sheet", "daily", window),
+                ("sheet", "weekly", dict(date_from=date(2026, 9, 8), date_to=date(2026, 9, 14))),
+            ]:
+                log_id = await db.log_start(sheet, request_kind=kind, **dates)
+                await db.log_complete(log_id, status="ok", rrd_id_to=999)
+            log_id = await db.log_start("sheet", request_kind="weekly", rrd_id_from=100, **window)
+            await db.log_complete(log_id, status="failed")
+            self.assertEqual(await db.detailed_resume_state("sheet", period="weekly", **window), (100, False))
+            log_id = await db.log_start("sheet", request_kind="weekly", rrd_id_from=100, **window)
+            await db.log_complete(log_id, status="ok", rrd_id_to=100)
+            self.assertEqual(await db.detailed_resume_state("sheet", period="weekly", **window), (100, True))
+
+    async def test_incomplete_finance_snapshot_is_selected_and_not_replaced_by_nightly(self):
+        created = await self.create()
+        client_id = (await coordinator._load_client_state(created.cabinet_id))[0]
+        async with self.session() as db:
+            client = await db.get(ClientAccount, client_id)
+            client.status = ClientStatus.ACTIVE
+        await coordinator._set_progress(client_id=client_id, stream_key=coordinator.STREAM_FINANCE_DETAILED,
+            cursor_date=date(2026, 9, 11), cursor_text=None,
+            checkpoint_json={"status": "done", "possibly_incomplete": True,
+                "next_allowed_at": 9999999999, "finance_date_from": "2026-09-04",
+                "finance_date_to": "2026-09-10", "target_date_from": "2026-08-12",
+                "target_date_to": "2026-09-10"})
+        self.assertIn(created.cabinet_id, await coordinator._load_backfilling_clients())
+        await coordinator.prepare_client_background_streams(client_id=client_id,
+            date_from=date(2026, 8, 13), date_to=date(2026, 9, 11),
+            stream_keys={coordinator.STREAM_FINANCE_DETAILED})
+        progress = await coordinator._get_progress(client_id, coordinator.STREAM_FINANCE_DETAILED)
+        self.assertFalse(coordinator._progress_done(progress))
+        self.assertEqual(progress.checkpoint_json["finance_date_to"], "2026-09-10")
+        self.assertEqual(progress.checkpoint_json["next_allowed_at"], 9999999999)
+        self.assertEqual(progress.checkpoint_json["pending_target_date_to"], "2026-09-11")
+
     async def test_sellers_dispatch_without_waiting_for_slow_seller(self):
         release, started, fast = asyncio.Event(), asyncio.Event(), asyncio.Event()
 

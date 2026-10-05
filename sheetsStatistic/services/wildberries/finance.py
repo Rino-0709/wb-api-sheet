@@ -129,9 +129,9 @@ class FinanceDetailedService:
         self._rate_policy = rate_policy
         detected_basic = effective_token_tier(api_key) == WB_TOKEN_BASIC
         self._single_page_mode = detected_basic if single_page_mode is None else single_page_mode
-        # A Basic token may call this endpoint only once per 12 hours. Never
-        # follow WB's shorter Retry-After inside the same fetch operation.
-        self._max_retry_wait_seconds = 0 if self._single_page_mode else max_retry_wait_seconds
+        # Page size and quota waits are independent. Service callers may wait
+        # between persisted pages; legacy Basic callers defer instead.
+        self._max_retry_wait_seconds = 0 if detected_basic else max_retry_wait_seconds
 
     async def fetch(
         self,

@@ -382,6 +382,7 @@ class TestFinanceDetailedServiceFetch:
         assert result.rows == first_page
         assert result.stopped_reason == "basic-pagination"
         assert mock_post.await_count == 1
+        assert MockClient.call_args.kwargs["max_retry_wait_seconds"] == 60.0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("api_key", [_PERSONAL_API_KEY, _BASIC_API_KEY])

@@ -458,6 +458,26 @@ class FinanceDbService:
             )
             return result.scalar_one_or_none()
 
+    async def detailed_resume_state(
+        self, spreadsheet_id: str, *, date_from: date, date_to: date, period: str,
+    ) -> tuple[int, bool]:
+        """Resume only persisted pages of this exact window and report type."""
+        async with get_session() as session:
+            result = await session.execute(
+                select(FinanceFetchLog.rrd_id_to, FinanceFetchLog.status)
+                .where(
+                    FinanceFetchLog.spreadsheet_id == spreadsheet_id,
+                    FinanceFetchLog.date_from == date_from,
+                    FinanceFetchLog.date_to == date_to,
+                    FinanceFetchLog.request_kind == period,
+                    FinanceFetchLog.status.in_(("ok", "pagination_stopped", "retry_after")),
+                )
+                .order_by(FinanceFetchLog.started_at.desc(), FinanceFetchLog.id.desc())
+                .limit(1)
+            )
+            row = result.first()
+            return (int(row[0] or 0), row[1] == "ok") if row else (0, False)
+
     async def has_completed_request(
         self,
         spreadsheet_id: str,

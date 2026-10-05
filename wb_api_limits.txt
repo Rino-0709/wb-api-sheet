@@ -47,7 +47,7 @@ promotion/count: 4/hour, 15 minutes.
 advert/v2/adverts: 1/hour, 1 hour; batches up to 50 campaigns.
 adv/v3/fullstats: 1/hour, 1 hour; batches up to 50 campaigns.
 warehouse_remains create/status/download: EACH 4/hour, 15 minutes.
-finance detailed: 2/24 hours, 12 hours; Basic snapshots do not paginate.
+finance detailed: 2/24 hours, 12 hours; continuation waits for the next slot.
 feedbacks: 5/hour, 12 minutes.
 Feedback collection is currently disabled (ENABLE_FEEDBACKS_SYNC=false).
 Its code, stored data and quotas are retained for optional future re-enabling.
@@ -84,14 +84,18 @@ Implementation contract
 - Stream page responses are journaled in PostgreSQL until completion. Resuming
   ads or paginated funnel reads already successful pages locally, not from WB.
   Stock status is never replayed because task readiness changes.
-  Finance does not replay responses. Each Basic collection starts at rrdId=0,
-  requests weekly for the seven completed days ending yesterday (MSK), and
-  accepts one successful page without continuation. Empty success also ends
-  the collection. Failures/deferred calls remain pending. Received rows are
-  upserted by spreadsheet/rrdId; absent rows are never deleted by this stream.
-  Nonempty Basic snapshots are marked possibly_incomplete, not fully verified.
-  With the service secret, a Basic seller uses resumable finance pagination,
-  one page per stream step, with rrdId and the original period persisted.
+  Finance does not replay HTTP responses. It paginates until an empty success
+  (WB 204 or empty array), regardless of token type. Every page is upserted by
+  spreadsheet/rrdId before continuing; absent rows are never deleted.
+  Each stream collection requests weekly for the seven completed days ending
+  yesterday (MSK). One page per step keeps other streams responsive; rrdId and
+  the original period persist across retries and nightly requeueing. The service
+  interval is 60 seconds; legacy Basic still waits 12 hours, never bypassing it.
+  Old done/possibly_incomplete snapshots are reopened for the same period,
+  starting at zero because the legacy cursor was discarded. Upserts are safe.
+  Full finance sync/CLI drains <=31-day windows and resumes logs scoped to the
+  exact sheet, dates and daily/weekly kind. Partial failure is not success.
+  This does not automatically expand the scheduler's collection to 90 days.
 - Completed stream journals are removed. They are data, never rate-limit state.
 - Pending stream period, cursor and journal survive nightly requeueing.
 - Funnel initial load covers 30 completed days; nightly refresh covers 14,
@@ -122,7 +126,7 @@ Implementation contract
   reuse these slots instead of moving into daytime. Capacity is not guaranteed.
 - Eight hours controls link delivery ONLY. It cannot guarantee every stream is
   complete: funnel needs extra slots above 1000 products; ads above 50 campaigns;
-  finance accepts only its first page on Basic; feedbacks require two calls/SKU.
+  finance needs a slot per page plus exhaustion confirmation; feedbacks require two calls/SKU.
 - seller-info verification for a NEW token may have to wait up to 24 hours if
   that seller's slot was already used. Never bypass identity verification.
 - This project cannot reserve quota used by other applications of the seller.
