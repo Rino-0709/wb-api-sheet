@@ -1,5 +1,15 @@
 # Worker service account
 
+## WB service traffic (2026-10-05)
+
+Worker patch `a173081` is deployed on `77.91.115.226`, with
+`WB_SERVICE_LIMITS_ENABLED=true` and the service secret stored only in its `.env`.
+Basic seller tokens use service authentication; BrandMart's Personal token does
+not send `X-Client-Secret`. The dispatcher ticks every 10 seconds; stored quota
+deadlines and workbook rebuild frequency were preserved. Bots and separate web
+API were not restarted. See [audit and rollout](../../docs/WB_SERVICE_LIMITS_AUDIT.md)
+for verification limits, the exact backup path and rollback instructions.
+
 ## Public API domain (2026-09-20)
 
 Apps Script now uses `https://api.primeseller.ru/sheets-api`. The worker setting
