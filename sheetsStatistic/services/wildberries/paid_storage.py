@@ -21,7 +21,8 @@ from loguru import logger
 
 from config import settings
 from services.wildberries.client import WBClient
-from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
+from services.wildberries.token_tier import WB_TOKEN_BASIC
+from services.wildberries.access import effective_token_tier
 
 
 class PaidStorageService:
@@ -49,11 +50,11 @@ class PaidStorageService:
         max_polls: int | None = None,
     ) -> list[dict[str, Any]]:
         if poll_interval_seconds is None or max_polls is None:
-            if detect_wb_token_tier(self._api_key) == WB_TOKEN_BASIC:
+            if effective_token_tier(self._api_key) == WB_TOKEN_BASIC:
                 poll_interval_seconds = 30.0 * 60.0 if poll_interval_seconds is None else poll_interval_seconds
                 max_polls = 4 if max_polls is None else max_polls
             else:
-                poll_interval_seconds = 2.0 if poll_interval_seconds is None else poll_interval_seconds
+                poll_interval_seconds = 5.0 if poll_interval_seconds is None else poll_interval_seconds
                 max_polls = 120 if max_polls is None else max_polls
 
         async with WBClient(

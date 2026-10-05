@@ -343,16 +343,17 @@ def add_test_client_weekly_finance_job() -> bool:
 
 
 def add_backfill_tick_job() -> None:
+    seconds = 10 if settings.wb_service_limits_enabled else 60
     scheduler.add_job(
         func=run_backfill_tick,
-        trigger=IntervalTrigger(minutes=1, timezone=_scheduler_timezone()),
+        trigger=IntervalTrigger(seconds=seconds, timezone=_scheduler_timezone()),
         id="backfill_tick",
         replace_existing=True,
         misfire_grace_time=60,
         max_instances=1,
         coalesce=True,
     )
-    logger.info("Scheduled background backfill tick every 1 minute")
+    logger.info("Scheduled background backfill tick every {} seconds", seconds)
 
 
 def add_wb_tariffs_nightly_job() -> None:

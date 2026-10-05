@@ -85,6 +85,29 @@ class SchedulerBudgetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits.count(0), 1)
         self.assertTrue(all(w == 0 or w > 3590 for w in waits))
 
+    async def test_service_rollout_and_rollback_preserve_database_deadline(self):
+        import time
+        from pydantic import SecretStr
+        from config import settings
+        seller = token()
+        path = "/api/analytics/v3/sales-funnel/products"
+        bucket = budget.budget_key(seller, "https://seller-analytics-api.wildberries.ru", "POST", path)
+        await budget.reserve(bucket, 1800)
+        payload = base64.urlsafe_b64encode(json.dumps({
+            "asid": "test-service", "exp": time.time() + 3600,
+        }).encode()).decode().rstrip("=")
+        secret = SecretStr(f"header.{payload}.fake")
+        with patch.object(settings, "wb_service_limits_enabled", True), \
+                patch.object(settings, "wb_service_token", secret):
+            self.assertEqual(budget.interval(seller, path), 20)
+            self.assertGreater(await budget.reserve(bucket, 20), 1700)
+            await self.expire()
+            waits = await asyncio.gather(*(budget.reserve(bucket, 20) for _ in range(5)))
+            self.assertEqual(waits.count(0), 1)
+            self.assertTrue(all(wait == 0 or wait > 15 for wait in waits))
+        # Turning the flag off cannot clear the in-flight service reservation.
+        self.assertGreater(await budget.reserve(bucket, 1800), 0)
+
     async def test_finance_snapshot_updates_existing_rows_and_preserves_absent(self):
         from services.storage import finance_detailed_db as storage
         db = storage.FinanceDetailedDbService()

@@ -1,12 +1,16 @@
-WB API limits - shortened Basic-token service
-=============================================
+WB API limits - seller quotas and service traffic
+================================================
 
-Source: limits supplied by the project owner on 2026-09-11.
-We use ORDINARY BASIC tokens, not Basic-with-secret tokens.
-Funnel/orders/sales/paid-storage values below are retained from the previous
-project specification; no replacement limits for them were supplied.
-Personal, Service and Basic-with-secret limits are NOT used to accelerate Basic.
-Unknown token types fall back to Basic. Only acc=3/4 enables the faster profile.
+Baseline: limits supplied by the project owner on 2026-09-11.
+Audit: 2026-10-05; see docs/WB_SERVICE_LIMITS_AUDIT.md for evidence and gaps.
+The table is an APPLICATION PACING POLICY, not an unconditional WB guarantee.
+WB_SERVICE_LIMITS_ENABLED=false preserves the legacy Basic profile.
+When enabled, Basic acc=1 + valid WB_SERVICE_TOKEN (X-Client-Secret) uses the
+service column. Service acc=4 must belong to the same service (for=asid:...).
+Personal acc=3 uses normal limits WITHOUT sending X-Client-Secret.
+Invalid/expired/missing service secrets fail closed; no silent fast fallback.
+Unknown seller token types are rejected in service mode. In legacy mode they
+retain the conservative Basic fallback. WB verifies signatures, not local JWT decode.
 
 Machine-checked interval table (seconds; first column is Basic)
 -------------------------------------------------------------
@@ -26,6 +30,16 @@ Path | Basic seconds | Personal/Service seconds
 /api/v1/paid_storage | 3600 | 60
 /api/v1/paid_storage/tasks/{task_id}/status | 1800 | 5
 /api/v1/paid_storage/tasks/{task_id}/download | 1800 | 60
+/api/v1/tariffs/box | 60 | 60
+/api/v1/tariffs/pallet | 60 | 60
+/api/v1/tariffs/commission | 60 | 60
+/api/v1/tariffs/return | 60 | 60
+/api/v3/warehouses | 0.4 | 0.2
+/api/v3/stocks/{warehouse_id} | 0.4 | 0.2
+
+Tariff 60-second floors are conservative local settings, NOT verified current
+official limits. They must not be used as evidence for a complete docs audit.
+Marketplace Basic uses 0.4 s conservatively (150/min); normal 0.2 s (300/min).
 
 Current supplied Basic allowances (all burst=1)
 ------------------------------------------------
@@ -56,9 +70,12 @@ Implementation contract
 - Every protected HTTP attempt (including retry) reserves its slot in PostgreSQL
   BEFORE sending. No new request is sent when the DB cannot reserve a slot.
 - Keys group by seller sid + host + HTTP method + normalized endpoint.
-  Task IDs and trailing slashes do not create independent quotas.
+  Task IDs, FBS warehouse IDs and trailing slashes do not create independent quotas.
   JWT decoding groups quotas only; it never authenticates a seller.
-- Each endpoint has its OWN bucket. Different sellers have independent buckets.
+- Currently used read endpoints have their own buckets. FBS stocks across all
+  warehouses share one bucket. Do not add stock/warehouse write methods without
+  implementing their shared group quotas. Marketplace 409 reserves 10 slots.
+  Different sellers have independent buckets.
 - Quotas survive restarts, nightly scheduling, workbook changes and replacement
   tokens carrying the same sid. Undecodable tokens use a hashed-token fallback.
 - 429 extends the durable deadline using X-Ratelimit-Retry (or Retry-After,
@@ -73,20 +90,26 @@ Implementation contract
   the collection. Failures/deferred calls remain pending. Received rows are
   upserted by spreadsheet/rrdId; absent rows are never deleted by this stream.
   Nonempty Basic snapshots are marked possibly_incomplete, not fully verified.
+  With the service secret, a Basic seller uses resumable finance pagination,
+  one page per stream step, with rrdId and the original period persisted.
 - Completed stream journals are removed. They are data, never rate-limit state.
 - Pending stream period, cursor and journal survive nightly requeueing.
 - Funnel initial load covers 30 completed days; nightly refresh covers 14,
-  newest first, two days per request. Seven requests need six 30-minute pauses
-  (three hours minimum), excluding pagination, HTTP time and scheduler ticks.
+  newest first, two days per request. Seven requests need six pauses: 30 minutes
+  each in legacy Basic mode, 20 seconds each with service traffic. These are
+  protocol floors, NOT completion time estimates; pagination/ticks add latency.
   A completed initial range is not immediately fetched again for the same end date.
 - Initial loading owns its fixed period until completion; nightly collection
   and rebuild do not interrupt it. A newer period is queued after completion.
 - Sellers are dispatched independently; stream processors run concurrently.
   A deferred request releases the stream instead of sleeping for its quota.
+  Service mode checks due streams every 10 seconds (legacy: 60 seconds).
+  Existing next_allowed_at values are NEVER shortened on rollout/restart.
+  Google rebuild frequency, night window and enabled streams are unchanged.
 - Reduced raw orders are a one-shot latest-day metadata snapshot per collection,
   not a 30-day historical queue. Sales and paid storage streams are disabled.
-- Stock create, status and download are independent buckets; the next stage can
-  run on the next minute tick, not after an artificial 15-minute stage delay.
+- Stock create, status and download are independent buckets; a completed stage
+  can advance at the next scheduler tick, still respecting its HTTP quota.
 - Sheets rebuild from DB; nightly reduced rebuild does not fetch missing funnel
   days outside the stream queue. Dirty results are also rebuilt after the nightly
   four-hour collection delay, but ONLY within 00:30-06:00 MSK for automatic
@@ -104,6 +127,8 @@ Implementation contract
   that seller's slot was already used. Never bypass identity verification.
 - This project cannot reserve quota used by other applications of the seller.
   External consumers and WB changes can still cause 429; handle and defer them.
+- Secret headers are allowed only to the explicit WB HTTPS hosts. Redirects are
+  not followed. Service mode blocks endpoints missing from the quota inventory.
 - The application scheduler is still deployed in ONE backend process. PostgreSQL
   quota reservations are cross-process, but job ownership is single-process.
 - Migrate to Alembic 20260911_02 before running against an existing database.

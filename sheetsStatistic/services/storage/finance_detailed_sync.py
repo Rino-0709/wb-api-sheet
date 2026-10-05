@@ -7,7 +7,7 @@ from services.storage.finance_db import FinanceDbService
 from services.storage.finance_detailed_db import FinanceDetailedDbService
 from services.storage.paid_storage_sync import resolve_telegram_id_by_spreadsheet
 from services.wildberries.finance import FinanceDetailedService
-from services.wildberries.rate_limits import FinanceBasicPolicy
+from services.wildberries.request_budget import interval
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ async def sync_finance_detailed_period_to_db(
     await db.ensure_tables()
     telegram_id = await resolve_telegram_id_by_spreadsheet(spreadsheet_id)
     finance_log_db = FinanceDbService()
-    policy = FinanceBasicPolicy()
+    min_interval = interval(wb_api_key, "/api/finance/v1/sales-reports/detailed")
     # HTTP-level reservations, not sync-log timestamps, are authoritative.
     log_id = await finance_log_db.log_start(
         spreadsheet_id,
@@ -78,10 +78,10 @@ async def sync_finance_detailed_period_to_db(
                 try:
                     retry_after_seconds = max(
                         float(stopped_reason.split(":", 1)[1].rstrip("s")),
-                        policy.min_interval.total_seconds(),
+                        min_interval,
                     )
                 except (TypeError, ValueError):
-                    retry_after_seconds = policy.min_interval.total_seconds()
+                    retry_after_seconds = min_interval
         await finance_log_db.log_complete(
             log_id,
             status=status,

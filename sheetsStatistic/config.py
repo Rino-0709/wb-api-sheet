@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     wb_feedbacks_base_url: str = "https://feedbacks-api.wildberries.ru"
     enable_feedbacks_sync: bool = False
     wb_common_base_url: str = "https://common-api.wildberries.ru"
+    # Explicit rollout switch; never infer higher quotas from an env file alone.
+    wb_service_token: SecretStr = SecretStr("")
+    wb_service_limits_enabled: bool = False
+    wb_user_agent: str = "PrimeSeller/1.0"
     # How many days of history to fetch on first sync
     wb_history_days: int = 90
 

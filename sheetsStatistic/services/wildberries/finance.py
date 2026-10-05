@@ -21,7 +21,8 @@ from loguru import logger
 
 from services.wildberries.client import WBClient, WBRetryLaterError
 from services.wildberries.rate_limits import FinanceBasicPolicy, FinanceRateLimitBlocked
-from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
+from services.wildberries.token_tier import WB_TOKEN_BASIC
+from services.wildberries.access import effective_token_tier
 
 
 _BASE_URL = "https://finance-api.wildberries.ru"
@@ -126,7 +127,7 @@ class FinanceDetailedService:
         self._api_key = api_key
         self._page_limit = page_limit
         self._rate_policy = rate_policy
-        detected_basic = detect_wb_token_tier(api_key) == WB_TOKEN_BASIC
+        detected_basic = effective_token_tier(api_key) == WB_TOKEN_BASIC
         self._single_page_mode = detected_basic if single_page_mode is None else single_page_mode
         # A Basic token may call this endpoint only once per 12 hours. Never
         # follow WB's shorter Retry-After inside the same fetch operation.

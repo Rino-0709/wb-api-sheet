@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import aiohttp
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
@@ -47,7 +48,8 @@ from services.cabinet_notifier import send_cabinet_message
 from services.wildberries.client import WBRetryLaterError
 from services.wildberries.rate_limits import FinanceRateLimitBlocked
 from services.wildberries.paid_storage import PaidStorageService
-from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
+from services.wildberries.token_tier import WB_TOKEN_BASIC
+from services.wildberries.access import effective_token_tier
 from services.wildberries.warehouse_remains import WarehouseRemainsService
 from utils.date_utils import msk_yesterday
 from utils.encryption import decrypt_key
@@ -218,7 +220,7 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
     date_from, date_to = _target_period()
     if is_backfilling:
         await _queue_initial_funnel_catchup(client_id, date_from, date_to)
-    specs = _stream_specs()
+    specs = tuple(_stream_spec_for(spec.key, wb_api_key) for spec in _stream_specs())
 
     due_specs: list[_StreamSpec] = []
     for spec in specs:
@@ -680,6 +682,24 @@ def _stream_specs() -> tuple[_StreamSpec, ...]:
     )
 
 
+def _stream_spec_for(stream_key: str, api_key: str) -> _StreamSpec:
+    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    if not settings.wb_service_limits_enabled:
+        return spec
+    paths = {
+        STREAM_ORDERS_RAW: "/api/v1/supplier/orders",
+        STREAM_SALES_RAW: "/api/v1/supplier/sales",
+        STREAM_FUNNEL: "/api/analytics/v3/sales-funnel/products",
+        STREAM_ADS: "/adv/v3/fullstats",
+        STREAM_WAREHOUSE: "/api/v1/warehouse_remains",
+        STREAM_FINANCE_DETAILED: "/api/finance/v1/sales-reports/detailed",
+        STREAM_PAID_STORAGE: "/api/v1/paid_storage",
+        STREAM_FEEDBACKS: "/api/v1/feedbacks",
+    }
+    # The DB request budget still gates every page and respects old deadlines.
+    return replace(spec, interval_seconds=math.ceil(interval(api_key, paths[stream_key])))
+
+
 async def _process_orders_raw(
     client_id: int,
     stream_key: str,
@@ -688,7 +708,7 @@ async def _process_orders_raw(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     checkpoint = dict(
         progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
@@ -753,7 +773,7 @@ async def _process_sales_raw(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     if current_day > date_to:
@@ -798,7 +818,7 @@ async def _process_funnel(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     checkpoint = dict(
         progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
@@ -873,7 +893,7 @@ async def _process_ads(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     try:
         await sync_ad_campaigns_period_to_db(
             spreadsheet_id=spreadsheet_id,
@@ -905,7 +925,7 @@ async def _process_warehouse(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     checkpoint = (
         dict(progress.checkpoint_json or _default_checkpoint(spec.interval_seconds))
@@ -915,6 +935,7 @@ async def _process_warehouse(
     phase = str(checkpoint.get("phase") or "create")
     task_id = str(checkpoint.get("task_id") or "").strip()
     service = WarehouseRemainsService(wb_api_key, max_retry_wait_seconds=0)
+    poll_gap = interval(wb_api_key, "/api/v1/warehouse_remains/tasks/{task_id}/status")
 
     try:
         if phase == "create" or not task_id:
@@ -952,7 +973,7 @@ async def _process_warehouse(
             next_checkpoint = _default_checkpoint(spec.interval_seconds)
             next_checkpoint["phase"] = "download" if status == "done" else "status"
             next_checkpoint["task_id"] = task_id
-            next_checkpoint["next_allowed_at"] = time.time() + spec.interval_seconds
+            next_checkpoint["next_allowed_at"] = time.time() + (1 if status == "done" else poll_gap)
             await _set_progress(
                 client_id=client_id,
                 stream_key=stream_key,
@@ -976,7 +997,7 @@ async def _process_warehouse(
         retry_checkpoint["last_error"] = str(exc)[:1000]
         retry_checkpoint["next_allowed_at"] = time.time() + max(
             exc.retry_after_seconds,
-            spec.interval_seconds,
+            poll_gap if phase == "status" else spec.interval_seconds,
         )
         await _set_progress(
             client_id=client_id,
@@ -1013,7 +1034,7 @@ async def _process_finance_detailed(
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     start_rrd_id = int(progress.cursor_text or progress.cursor_int or 0) if progress else 0
-    basic_snapshot = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
+    basic_snapshot = effective_token_tier(wb_api_key) == WB_TOKEN_BASIC
     if basic_snapshot:
         # Each collection is a fresh snapshot, never a continuation of an old page.
         start_rrd_id = 0
@@ -1122,7 +1143,7 @@ async def _process_feedbacks(
     date_to: date,
 ) -> bool:
     del date_from, date_to
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     offset = progress.cursor_int if progress and progress.cursor_int is not None else 0
     articles = await FunnelDbService().get_unique_articles(spreadsheet_id)
@@ -1141,7 +1162,7 @@ async def _process_feedbacks(
         )
         return False
 
-    is_basic = detect_wb_token_tier(wb_api_key) == WB_TOKEN_BASIC
+    is_basic = effective_token_tier(wb_api_key) == WB_TOKEN_BASIC
     checkpoint = dict(
         progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
     ) if progress else _default_checkpoint(spec.interval_seconds)
@@ -1211,7 +1232,7 @@ async def _process_paid_storage(
     date_from: date,
     date_to: date,
 ) -> bool:
-    spec = next(spec for spec in _stream_specs() if spec.key == stream_key)
+    spec = _stream_spec_for(stream_key, wb_api_key)
     progress = await _get_progress(client_id, stream_key)
     current_day = progress.cursor_date if progress and progress.cursor_date else date_from
     if current_day > date_to:
@@ -1224,6 +1245,7 @@ async def _process_paid_storage(
     chunk_end = date.fromisoformat(chunk_end_text) if chunk_end_text else min(current_day + timedelta(days=7), date_to)
     task_id = str(checkpoint.get("task_id") or "").strip()
     service = PaidStorageService(wb_api_key, max_retry_wait_seconds=0)
+    poll_gap = interval(wb_api_key, "/api/v1/paid_storage/tasks/{task_id}/status")
 
     try:
         if phase == "create":
@@ -1233,7 +1255,7 @@ async def _process_paid_storage(
             next_checkpoint["phase"] = "status"
             next_checkpoint["task_id"] = task_id
             next_checkpoint["chunk_end"] = chunk_end.isoformat()
-            next_checkpoint["next_allowed_at"] = time.time() + 30 * 60
+            next_checkpoint["next_allowed_at"] = time.time() + poll_gap
             await _set_progress(
                 client_id=client_id,
                 stream_key=stream_key,
@@ -1251,7 +1273,7 @@ async def _process_paid_storage(
                 next_checkpoint["phase"] = "download"
             else:
                 next_checkpoint["phase"] = "status"
-            next_checkpoint["next_allowed_at"] = time.time() + 30 * 60
+            next_checkpoint["next_allowed_at"] = time.time() + poll_gap
             await _set_progress(
                 client_id=client_id,
                 stream_key=stream_key,
@@ -1276,7 +1298,7 @@ async def _process_paid_storage(
         retry_checkpoint["task_id"] = task_id
         retry_checkpoint["chunk_end"] = chunk_end.isoformat()
         retry_checkpoint["last_error"] = str(exc)[:1000]
-        retry_checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, 30 * 60)
+        retry_checkpoint["next_allowed_at"] = time.time() + max(exc.retry_after_seconds, poll_gap)
         await _set_progress(
             client_id=client_id,
             stream_key=stream_key,

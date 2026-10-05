@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from urllib.parse import urlsplit
 from typing import Any, Optional
 
 import aiohttp
@@ -19,11 +20,19 @@ from loguru import logger
 
 from services.wildberries import request_budget
 from services import nightly_window
+from config import settings
+from services.wildberries.access import service_secret_for, WBServiceConfigurationError
 
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
 _MAX_RETRIES = 5
 _BASE_BACKOFF = 2.0   # seconds
 _MARKETPLACE_STATUS_WEIGHTS = {409: 10}  # WB docs: 409 counts as 10 requests
+_SERVICE_HOSTS = {
+    "common-api.wildberries.ru", "statistics-api.wildberries.ru",
+    "seller-analytics-api.wildberries.ru", "advert-api.wildberries.ru",
+    "finance-api.wildberries.ru", "feedbacks-api.wildberries.ru",
+    "marketplace-api.wildberries.ru",
+}
 
 
 class WBRetryLaterError(RuntimeError):
@@ -133,17 +142,28 @@ class WBClient:
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._session: Optional[aiohttp.ClientSession] = None
+        self._uses_service_secret = False
         self._max_retry_wait_seconds = max_retry_wait_seconds
 
     # ── Context manager ───────────────────────────────────────────────────────
 
     async def __aenter__(self) -> "WBClient":
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json", "Accept": "application/json",
+            "User-Agent": settings.wb_user_agent,
+        }
+        secret = service_secret_for(self._api_key)
+        if secret:
+            url = urlsplit(self._base_url)
+            if (url.scheme != "https" or url.hostname not in _SERVICE_HOSTS
+                    or url.port not in {None, 443} or url.username or url.password
+                    or url.path not in {"", "/"} or url.query or url.fragment):
+                raise WBServiceConfigurationError("Service credentials require an approved WB HTTPS host")
+            headers["X-Client-Secret"] = secret
+        self._uses_service_secret = bool(secret)
         self._session = aiohttp.ClientSession(
-            headers={
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-            },
+            headers=headers,
             timeout=aiohttp.ClientTimeout(total=120),
         )
         return self
@@ -186,6 +206,8 @@ class WBClient:
         url = f"{self._base_url}{path}"
         last_exc: Optional[Exception] = None
         gap = request_budget.interval(self._api_key, path)
+        if settings.wb_service_limits_enabled and not gap:
+            raise WBServiceConfigurationError("WB endpoint has no reviewed quota; request not sent")
         bucket = request_budget.budget_key(self._api_key, self._base_url, method, path)
         page = request_budget.page_key(self._api_key, self._base_url, method, path, params, json)
         # Finance already persists its single-page cursor; never replay a stalled page.
@@ -225,7 +247,7 @@ class WBClient:
                     await request_budget.discard_page(page)
                 nightly_window.check()
                 async with self._session.request(
-                    method, url, params=params, json=json
+                    method, url, params=params, json=json, allow_redirects=False
                 ) as resp:
                     rate_ctx = _rate_limit_context(resp)
                     if resp.status in _RETRY_STATUSES:
@@ -258,6 +280,12 @@ class WBClient:
                         continue
 
                     if resp.status == 401:
+                        if self._uses_service_secret:
+                            # WB cannot tell us which member of the pair was revoked.
+                            # Do not mark every seller key invalid for one shared-secret failure.
+                            raise WBServiceConfigurationError(
+                                "WB rejected service/seller credentials (401); operator must check both keys"
+                            )
                         _wb_alert_auth_failure(401, url)
                         raise PermissionError(
                             f"WB API 401 Unauthorized — check API key. URL={url}"
@@ -276,6 +304,8 @@ class WBClient:
                     if resp.status == 409:
                         body = await resp.text()
                         weight = _MARKETPLACE_STATUS_WEIGHTS[409]
+                        if gap and urlsplit(self._base_url).hostname == "marketplace-api.wildberries.ru":
+                            await request_budget.defer(bucket, gap * weight)
                         if rate_ctx:
                             logger.warning(
                                 f"WB rate-limit context for {method} {path}: {rate_ctx}"
@@ -285,6 +315,8 @@ class WBClient:
                             f"For Marketplace rate accounting this counts as {weight} requests."
                         )
 
+                    if 300 <= resp.status < 400:
+                        raise RuntimeError("Unexpected WB redirect; credentials were not forwarded")
                     resp.raise_for_status()
 
                     # Some WB endpoints return empty body on success

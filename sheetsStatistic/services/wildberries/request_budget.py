@@ -19,7 +19,8 @@ from sqlalchemy.dialects.postgresql import insert
 
 from database.models import WBRequestBudget, WBRequestPage
 from database.session import get_session
-from services.wildberries.token_tier import detect_wb_token_tier, WB_TOKEN_BASIC
+from services.wildberries.token_tier import WB_TOKEN_BASIC
+from services.wildberries.access import effective_token_tier
 
 # (Basic interval, Personal/Service interval), seconds. No burst is consumed.
 INTERVALS = {
@@ -38,17 +39,25 @@ INTERVALS = {
     "/api/v1/paid_storage": (3600, 60),
     "/api/v1/paid_storage/tasks/{task_id}/status": (1800, 5),
     "/api/v1/paid_storage/tasks/{task_id}/download": (1800, 60),
+    # Reference data: conservative 60 s floor until fresh full specs are available.
+    "/api/v1/tariffs/box": (60, 60),
+    "/api/v1/tariffs/pallet": (60, 60),
+    "/api/v1/tariffs/commission": (60, 60),
+    "/api/v1/tariffs/return": (60, 60),
+    "/api/v3/warehouses": (.4, .2),
+    "/api/v3/stocks/{warehouse_id}": (.4, .2),
 }
 _SCOPE: ContextVar[str | None] = ContextVar("wb_page_scope", default=None)
 
 
 def endpoint(path: str) -> str:
-    return re.sub(r"/tasks/[^/]+/", "/tasks/{task_id}/", path.rstrip("/"))
+    path = re.sub(r"/tasks/[^/]+/", "/tasks/{task_id}/", path.rstrip("/"))
+    return re.sub(r"/api/v3/stocks/[^/]+$", "/api/v3/stocks/{warehouse_id}", path)
 
 
 def interval(api_key: str, path: str) -> float:
     pair = INTERVALS.get(endpoint(path), (0, 0))
-    return pair[0 if detect_wb_token_tier(api_key) == WB_TOKEN_BASIC else 1]
+    return pair[0 if effective_token_tier(api_key) == WB_TOKEN_BASIC else 1]
 
 
 def seller_key(api_key: str) -> str:
