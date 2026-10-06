@@ -178,6 +178,9 @@ def main():
             values = [expected[index].get((row, c), actual.get((row, c), "")) for c in daily]
             numbers = [v for v in values if isinstance(v, (int, float))]
             expected[index][row, 3] = "" if row == 125 else sum(numbers) if numbers else "-"
+            if index == 1:
+                assert "<>0" in raw.get((row, 4), ""), "Unexpected cluster average policy"
+                numbers = [v for v in numbers if v != 0]
             expected[index][row, 4] = sum(numbers) / len(numbers) if numbers else "-"
             for c in (3, 4):
                 if updated.get((row, c)):

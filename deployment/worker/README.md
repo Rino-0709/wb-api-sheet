@@ -1,5 +1,43 @@
 # Worker service account
 
+## Signed commissions rollout (2026-10-06)
+
+Release `41b523d` deployed to worker `77.91.115.226` at 20:57 UTC. Only
+`services/storage/rnp_sku_metrics.py` and `services/sheets/rnp_cluster_builder.py`
+changed; preflight matched the source hashes at `914766c`. Database import
+already retained WB signs. No schema, DB data, env, bots, web API or Apps Script
+changes; no WB requests were needed. The unused 614-row legacy builder is unchanged.
+
+- Source backup: `/root/wbstatistic-releases/commission-signs-worker-41b523d-20261006T205711Z`.
+- Original workbook backup: `/root/wbstatistic-releases/commission-signs-brandmart-20261006T205732Z`.
+- Verified replay/result: `/root/wbstatistic-releases/commission-signs-brandmart-20261006T205902Z`.
+- Revalidated BrandMart cabinet 8 / client 11 and the current workbook. Changed
+  only SKU `C118:DK120`, `C125:DK126` and cluster `C133:DC135`. SKU existing profit
+  and profit-per-sale values were adjusted only by the signed-commission delta;
+  blank-cost ROI and cluster profit were left unchanged. This is not a complete
+  payout/profit reconciliation (see the finance caveats in `sheetsStatistic/README.md`).
+- Readback verified all 97 daily / 14 weekly SKU columns, 90 daily / 13 weekly
+  cluster columns and their C/D summaries. July 8 cluster components are
+  `-11155.27 + 2062.62 = -9092.65`; SKU `-2771.77 + 498.41 = -2273.36`.
+- Initial readback flagged only the verifier's average denominator: existing
+  cluster D formulas exclude zero days. Corrected the verifier, not the report
+  policy; idempotent replay passed in 2.72 seconds including verification.
+  An additional audit against the ORIGINAL backup confirmed no input, DB or
+  out-of-scope report-cell changes during the first write either.
+
+492 backend tests passed, 3 skipped; compilation/diff checks passed. Run tests
+from `sheetsStatistic` with `PYTHONPATH=.` (one existing test uses a relative path).
+Health is OK; no new ERROR/CRITICAL/traceback in observed log tails. Environment
+hash and unrelated service PIDs are unchanged. The scoped repair script is
+`repair_brandmart_commission_signs.py`: inspect by default, `--apply` for a backed-up
+write, restricted to the verified SKU/cluster and blank-cost state. Never use it
+to overwrite newly entered costs or concurrent edits.
+
+Rollback: restore only the two manifest-listed worker files with their recorded
+permissions, restart only the worker and check health. For workbook rollback,
+review the ORIGINAL backup's `targets`, verify no subsequent user edits, and
+restore only these ranges; do not replay full report/input snapshots or DB/env.
+
 ## SKU planning and calendar rollout (2026-10-06)
 
 Release `3060876` deployed to worker `77.91.115.226` at 20:17 UTC. Only
