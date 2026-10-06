@@ -3,13 +3,14 @@ import unittest
 from unittest.mock import AsyncMock, Mock
 
 from services.wildberries.seller_info import SellerInfoService
+from services.wildberries.client import WBRetryLaterError
 
 
 class SellerIdentityTests(unittest.IsolatedAsyncioTestCase):
     def service(self):
         service = SellerInfoService("dummy-identity-key")
         service._get_cached = Mock(return_value=None)
-        service._recent_attempt = Mock(return_value=False)
+        service._remaining_wait = Mock(return_value=0)
         service._write_last_attempt = Mock()
         service._write_disk_cache = Mock()
         service._fetch_remote = AsyncMock(return_value={"sid": "verified-seller"})
@@ -22,10 +23,13 @@ class SellerIdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_recent_attempt_prevents_another_request(self):
         service = self.service()
-        service._recent_attempt.return_value = True
-        with self.assertRaises(RuntimeError):
+        service._remaining_wait.return_value = 60
+        with self.assertRaises(WBRetryLaterError) as caught:
             await service.verify_sid()
+        self.assertEqual(caught.exception.status, 0)
+        self.assertEqual(caught.exception.retry_after_seconds, 60)
         service._fetch_remote.assert_not_awaited()
+        service._write_disk_cache.assert_not_called()
 
     async def test_no_stale_fallback_or_retry_on_wb_failure(self):
         service = self.service()

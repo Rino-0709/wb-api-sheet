@@ -1,5 +1,44 @@
 # Worker service account
 
+## Initial 90-day history rollout (2026-10-06)
+
+Release `8cbe488` was installed at 07:49 UTC on `77.91.115.226` together with
+the spreadsheet client bot on `193.109.69.88`. The guarded source-only helper is
+`deploy_initial_history.py`: 11 worker files and 5 client-bot files, verified
+against Git before replacement. The inventory found four files still at
+`5b951e3`; the release also installs their previously prepared identity-retry
+message handling. No live-only edits were overwritten.
+
+The bot was stopped first, updated without starting, then the worker was updated
+and health-checked; only then was the bot started. Configuration, credentials,
+dependencies, database schema and stored quota deadlines were not changed.
+PostgreSQL, web API, admin bot, website bot and tunnel PIDs stayed unchanged.
+
+Root-only source backups (each includes `manifest.json`, hashes and log offsets):
+
+- Worker: `/root/wbstatistic-releases/initial-history-worker-8cbe488-20261006T074949Z`.
+- Client bot: `/root/wbstatistic-releases/initial-history-bot-8cbe488-20261006T074939Z` on the bot host.
+
+The helper automatically restores that component's source on an apply failure.
+For a later coordinated rollback, stop the client bot and worker, restore only
+the manifest-listed source files and their original permissions from these
+backups, and remove only the newly introduced `services/initial_load.py` after
+verifying its path under the worker root. Start/health-check the worker before
+starting the bot. Do not restore `.env`, DB snapshots, checkpoints or quota state.
+Review new onboarding records first: reverting code also reverts readiness
+semantics and is not a database/workflow rollback. Do not rerun this one-shot
+deployer on an already updated or modified server; use its read-only inventory.
+
+Google OAuth, template copy permission, destination folder write permission and
+all seven required tabs were revalidated without creating a spreadsheet. Public
+HTTPS health, scoped bot API/DB access and Telegram getMe passed. Dispatcher is
+10 seconds, reduced-mode tariff job absent. A read-only runtime check returned
+90 completed days, 2026-07-08 through 2026-10-05, and withheld links for incomplete
+initial jobs. See [load report](../../docs/WB_90_DAY_LOAD_ESTIMATE.md) for test
+coverage and the unresolved advertising `HTTP 200 / JSON null` readiness risk.
+A full new-client WB/Google/Telegram cycle is still required; deployment success
+is not proof that all clients can finish initial loading without delays.
+
 ## WB service traffic (2026-10-05)
 
 Worker patch `a173081` is deployed on `77.91.115.226`, with

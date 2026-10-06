@@ -3,6 +3,29 @@
 Confirmed 2026-09-11: `193.109.69.88`, Ubuntu 24.04, hostname `vm-v3-nano`.
 The authoritative project is `C:\WbStatisticRnp`, not legacy copies.
 
+## Initial-load link delivery rollout (2026-10-06)
+
+Spreadsheet client bot `@PrimeSeller_wb_bot` now runs the five affected source
+files from `8cbe488`. Only `wb-client-bot.service` was stopped/restarted. Admin
+bot, separate website bot and SSH tunnel retained their PIDs and configuration.
+Backup: `/root/wbstatistic-releases/initial-history-bot-8cbe488-20261006T074939Z`.
+The worker was updated and health-checked before polling was resumed at 07:50 UTC.
+
+The bot no longer promises a link after eight hours. It checks backend readiness
+before sending any pending cabinet notification, including legacy timer rows.
+The ready notification tells the user to activate the copied workbook through
+`Prime seller -> Включить таблицу`. An unavailable backend does not release a link.
+This does not make Telegram delivery exactly-once across a send/commit crash.
+
+Read-only DB access, authenticated worker access, Telegram getMe, polling startup
+and the delayed-notification loop were checked. No synthetic customer was added
+and no test message/link was sent. Full delivery must be checked using a genuinely
+new WB seller; another Telegram account or another token for an existing seller
+must not bypass duplicate-cabinet protection. Paid checkout is not exercised by
+the currently configured free-RNP bot mode.
+
+Rollout/rollback details: [worker runbook](../worker/README.md#initial-90-day-history-rollout-2026-10-06).
+
 ## Services
 
 - `wb-client-bot`: free RNP client bot, `/opt/wbstatistic/telegramBot`, user `wbclient`.
