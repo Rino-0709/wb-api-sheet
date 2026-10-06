@@ -1,5 +1,43 @@
 # Worker service account
 
+## SPP history repair (2026-10-06)
+
+Release `59a106e` deployed to worker `77.91.115.226` at 18:11 UTC. Nine runtime
+modules plus the guarded `scripts/repair_spp_history.py` helper were installed;
+no environment, schema, dependency, bot or web API changes. Source hashes matched
+`881530a` before replacement. Worker health passed; unrelated service PIDs stayed
+unchanged. The reproducible source rollout is `deploy_initial_history.py worker
+--rollout spp-history --release 59a106e` (inspect) / `--apply` (one-shot).
+
+- Source backup: `/root/wbstatistic-releases/spp-history-worker-59a106e-20261006T181120Z`.
+- Scoped BrandMart data/sheet backup: `/root/wbstatistic-releases/spp-brandmart-data-20261006T181116Z`.
+- Active binding verified: cabinet 8, client 11, workbook
+  `1fYiBIYyfmBdV2CIpH4CxSm-srgQvS4-mD2RDk0zr2GM`.
+- Recovery fetched 10,779 raw orders and then `[]`: two real WB requests,
+  respecting the 60-second interval. 10,485 orders belong to the initial
+  July 8-October 5 window; other returned changes were also retained.
+- 2,033 of 11,080 funnel rows now have buyer prices; 1,991 have positive computed
+  SPP. All other funnel fields and row IDs match the backup. No fabricated prices
+  for absent source records. Existing per-product last-known-price display remains.
+- Selected cluster `1`: all 270 daily price/SPP cells across 90 days matched DB
+  metrics. October 5: 966.67 / 32.12% / 655.33. Selected SKU also rebuilt.
+- Cluster input/active flags/costs/planning values, selected SKU/group and dates
+  match before/after snapshots. No workbook recreation or template changes.
+- Recovery completed at 18:13:54 UTC. Cluster refresh took 52.27 seconds with a
+  cold formula cache, not a warmed-cache switch benchmark. No observed WB 429,
+  new worker errors or unexpected restarts during verification.
+
+Checks before deploy: 388 backend tests passed (3 skipped), 40 disposable-PostgreSQL
+tests passed, compile checks passed. The live check covers BrandMart, not a fresh
+onboarding/nightly cycle for every cabinet. Existing legacy one-day order caches
+are upgraded during their next background preparation; BrandMart is already fixed.
+
+Rollback: stop only the worker, restore manifest-listed runtime sources and their
+ownership/modes, remove only the newly added repair helper, then start and health
+check the worker. Keep the recovered raw orders/SPP and quota state; do not restore
+the entire DB or old environment. Rolling source back reintroduces the old SPP
+collection/overwrite bug, so avoid rollback unless a new regression requires it.
+
 ## Empty ads and single-cabinet deletion (2026-10-06)
 
 Release `a009f33` deployed at 08:25-08:26 UTC to the same worker and spreadsheet
