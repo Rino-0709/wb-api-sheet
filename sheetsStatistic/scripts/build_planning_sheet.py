@@ -1572,6 +1572,16 @@ def _blank_values(template: dict[str, Any], *, row_count: int) -> list[list[Any]
     return values
 
 
+def _planning_day_headers(anchor: date, days_in_month: int) -> list[list[Any]]:
+    """Calendar rows shared by initial construction and every subsequent refresh."""
+    count = min(days_in_month, PLANNING_DAYS)
+    return [
+        [day if day <= count else "" for day in range(1, PLANNING_DAYS + 1)],
+        [RU_WEEKDAYS[date(anchor.year, anchor.month, day).weekday()] if day <= count else ""
+         for day in range(1, PLANNING_DAYS + 1)],
+    ]
+
+
 def _build_values(
     template: dict[str, Any],
     rows: list[PlanningRow],
@@ -1592,14 +1602,8 @@ def _build_values(
     values[3][BUYOUT_PCT_COL - 1] = ""
     values[3][INTERNAL_ADS_COL - 1] = ""
     plan_days = min(days_in_month, PLANNING_DAYS)
-    for index in range(PLANNING_DAYS):
-        day = index + 1
-        col = DAILY_START_COL + index
-        values[4][col - 1] = day if day <= plan_days else ""
-        if day <= plan_days:
-            values[5][col - 1] = RU_WEEKDAYS[date(anchor.year, anchor.month, day).weekday()]
-        else:
-            values[5][col - 1] = ""
+    for row, headers in zip((4, 5), _planning_day_headers(anchor, days_in_month)):
+        values[row][DAILY_START_COL - 1:DAILY_START_COL - 1 + PLANNING_DAYS] = headers
 
     for row_offset, item in enumerate(rows[: _data_capacity(row_count)], start=DATA_START_ROW):
         row = row_offset
@@ -1674,6 +1678,10 @@ async def _write_data_only(
     """Refresh write — update month-dependent values only, keep row order and static metadata."""
     plan_days = min(days_in_month, PLANNING_DAYS)
     control_data = [
+        {
+            "range": f"'{TITLE}'!J5:AN6",
+            "values": _planning_day_headers(anchor, days_in_month),
+        },
         {
             "range": f"'{TITLE}'!AR4",
             "values": [[""]],

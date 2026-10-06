@@ -54,6 +54,7 @@ RNP по SKU — новый чистый конструктор листа.
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -1271,7 +1272,7 @@ class RnpSkuBuilder:
                     date_to=period.date_to,
                     unit_cost_by_day=unit_cost_by_day,
                 )
-            planning_by_day = await self._load_planning_qty(sid, nm_id, period)
+            planning_by_day = await self._load_planning_qty(sid, nm_id, period, vendor_code=vendor_code)
 
             # Top-21 warehouses by total quantity over the period.
             warehouse_totals: dict[str, int] = {}
@@ -1406,128 +1407,36 @@ class RnpSkuBuilder:
         sid: str,
         nm_id: int,
         period: Period,
+        *,
+        vendor_code: str,
     ) -> dict[str, float]:
-        """Pull daily planning quantities (row 13) from `manual_input_value`.
+        """Read the same article-level snapshot + manual overlay as Planning.
 
-        Apps Script saves Планирование daily plan under:
-          entity_type = 'planning_variant'
-          entity_key  = '{nm_id}|barcode:{barcode}' если есть оба, иначе
-                        '{nm_id}|vendor:{vc}|size:' (без barcode), иначе
-                        '|barcode:{barcode}' (если nmId не парсится из
-                        IMAGE-формулы в B-колонке листа Планирование)
-          field_key   = 'day_NN' (NN = 01..31, day-of-month)
-          report_date = first day of the planned month
-
-        Стратегия лукапа: ищем по любому из 3-х префиксов одновременно
-        (LIKE-фильтр), чтобы не зависеть от того, как Apps Script записал
-        ключ для этого SKU.
+        The current planning layout aggregates sizes under nmId/vendor, not a
+        randomly selected order barcode. Never take max across unrelated keys.
         """
-        if nm_id <= 0:
+        vendor_code = vendor_code.strip()
+        if nm_id <= 0 or not vendor_code:
             return {}
-
-        from sqlalchemy import or_, select as sa_select
-        from database.models import ManualInputValue
-        from database.session import get_session
-
-        # Пытаемся узнать barcode для nm_id из supplier_order_raw —
-        # это надёжнее чем funnel (там barcode не хранится).
-        from database.models import SupplierOrderRaw
-        async with get_session() as session:
-            br_row = await session.execute(
-                sa_select(SupplierOrderRaw.barcode)
-                .where(
-                    SupplierOrderRaw.spreadsheet_id == sid,
-                    SupplierOrderRaw.nm_id == nm_id,
-                    SupplierOrderRaw.barcode != "",
-                )
-                .limit(1)
-            )
-            barcode = (br_row.scalar() or "").strip()
-
-        # Build candidate entity_key patterns (entity_type='planning_variant'):
-        #   [a] '{nm_id}|barcode:{barcode}'   (when both known)
-        #   [b] '{nm_id}|vendor:%'             (no barcode)
-        #   [c] '|barcode:{barcode}'           (no nm_id in IMAGE formula)
-        candidates: list[str] = []
-        if barcode:
-            candidates.append(f"{nm_id}|barcode:{barcode}")
-            candidates.append(f"|barcode:{barcode}")
-        candidates.append(f"{nm_id}|vendor:")  # exact prefix match via LIKE
-
-        # Months that the period touches.
-        months: set[tuple[int, int]] = set()
-        cur = period.date_from
-        while cur <= period.date_to:
-            months.add((cur.year, cur.month))
-            next_month = cur.month + 1
-            next_year = cur.year
-            if next_month > 12:
-                next_month = 1
-                next_year += 1
-            cur = date(next_year, next_month, 1)
-
+        from scripts.build_planning_sheet import (
+            _manual_number, _planning_variant_manual, load_or_build_planning_snapshot,
+        )
         out: dict[str, float] = {}
-        async with get_session() as session:
-            for year, month in months:
-                month_start = date(year, month, 1)
-                # Build a single OR over candidates:
-                cond = or_(
-                    *[
-                        (ManualInputValue.entity_key == cand)
-                        if not cand.endswith("|vendor:")
-                        else ManualInputValue.entity_key.like(f"{cand}%")
-                        for cand in candidates
-                    ]
-                )
-                stmt = (
-                    sa_select(
-                        ManualInputValue.entity_key,
-                        ManualInputValue.field_key,
-                        ManualInputValue.value_json,
-                    )
-                    .where(
-                        ManualInputValue.spreadsheet_id == sid,
-                        ManualInputValue.entity_type == "planning_variant",
-                        ManualInputValue.report_date == month_start,
-                        ManualInputValue.field_key.like("day_%"),
-                        cond,
-                    )
-                )
-                rows = (await session.execute(stmt)).all()
-                for ek, fk, val_json in rows:
-                    try:
-                        day_num = int(fk[4:]) if fk.startswith("day_") else 0
-                    except ValueError:
-                        continue
-                    if day_num < 1 or day_num > 31:
-                        continue
-                    try:
-                        day_date = date(year, month, day_num)
-                    except ValueError:
-                        continue
-                    if not (period.date_from <= day_date <= period.date_to):
-                        continue
-                    # Decode value
-                    import json
-                    try:
-                        value = json.loads(val_json)
-                    except Exception:
-                        value = val_json
-                    qty: float | None = None
-                    if isinstance(value, (int, float)):
-                        qty = float(value)
-                    elif isinstance(value, str):
-                        s = value.replace("\xa0", "").replace(" ", "").replace(",", ".")
-                        try:
-                            qty = float(s) if s else None
-                        except ValueError:
-                            qty = None
-                    if qty is None:
-                        continue
-                    # Если для одного дня попало несколько ключей — берём max
-                    # (обычно совпадают; если нет — клиент явно поставил план).
-                    prev = out.get(day_date.isoformat())
-                    out[day_date.isoformat()] = max(prev, qty) if prev is not None else qty
+        month = date(period.date_from.year, period.date_from.month, 1)
+        while month <= period.date_to:
+            _, variants = await load_or_build_planning_snapshot(self.svc, sid, month)
+            fields = _planning_variant_manual(variants, nm_id, vendor_code, "")
+            next_month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+            current = max(month, period.date_from)
+            while current < next_month and current <= period.date_to:
+                raw = fields.get(f"day_{current.day:02d}")
+                # A manual clear must not bring back the old snapshot value.
+                if raw not in (None, ""):
+                    qty = _manual_number(raw)
+                    if math.isfinite(qty):
+                        out[current.isoformat()] = float(round(qty))
+                current += timedelta(days=1)
+            month = next_month
         return out
 
     # ------------------------------------------------------------------
@@ -1770,8 +1679,8 @@ class RnpSkuBuilder:
         )
         put_formula(11, f"=IFERROR({col_letter}9-{col_letter}10;{col_letter}9)")
         # rows 12-14 manual / template-static
-        # row 13 — Заказов (шт) План — приходит из БД (planning_variant.day_NN)
-        if planning_qty is not None and planning_qty > 0:
+        # row 13 — Заказов (шт) План — snapshot + ручные planning_variant.day_NN
+        if planning_qty is not None:
             put(13, planning_qty)
         # row 14 — Заказов (руб) План = (заказы руб / заказы шт) * row13
         put_formula(14,

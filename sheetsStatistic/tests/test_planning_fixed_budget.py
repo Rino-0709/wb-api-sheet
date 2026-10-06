@@ -61,6 +61,31 @@ def test_creation_layout_and_formulas_use_fixed_budget():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("structural", [False, True])
+@pytest.mark.parametrize("with_products", [False, True])
+@pytest.mark.parametrize("anchor,days,first", [
+    (date(2026, 7, 1), 31, "ср"),
+    (date(2026, 10, 1), 31, "чт"),
+    (date(2027, 2, 1), 28, "пн"),
+    (date(2028, 2, 1), 29, "вт"),
+])
+async def test_refresh_rewrites_calendar_like_creation(monkeypatch, structural, with_products, anchor, days, first):
+    service = Mock()
+    monkeypatch.setattr(planning, "_run_sync", AsyncMock())
+    rows = [product()] if with_products else []
+    await planning._write_data_only(service, "sheet", rows, anchor, days, {}, {}, {},
+                                    row_count=16, structural_refresh=structural)
+    data = service.spreadsheets().values().batchUpdate.call_args.kwargs["body"]["data"]
+    headers = next(item["values"] for item in data if item["range"] == "'Планирование'!J5:AN6")
+    assert headers[0] == list(range(1, days + 1)) + [""] * (31 - days)
+    assert headers[1][0] == first
+    assert headers[1][days:] == [""] * (31 - days)
+    full = planning._build_values(planning._load_template(planning.DEFAULT_TEMPLATE_JSON),
+                                  rows, anchor, days, row_count=16)
+    assert headers == [full[4][9:40], full[5][9:40]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structural", [False, True])
 async def test_refresh_uses_shifted_ranges(monkeypatch, structural):
     service = Mock()
     monkeypatch.setattr(planning, "_run_sync", AsyncMock())
