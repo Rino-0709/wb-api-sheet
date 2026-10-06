@@ -112,6 +112,7 @@ async def sync_order_events_page_to_db(
     date_to: date,
     cursor: str,
     max_retry_wait_seconds: float | None = None,
+    retain_all_changes: bool = False,
 ) -> dict[str, int | str | None]:
     """Persist one orders page so Basic-token pagination can span scheduler ticks."""
     db = OrdersRawDbService()
@@ -125,6 +126,7 @@ async def sync_order_events_page_to_db(
         cursor=cursor,
         date_from=date_from,
         date_to=date_to,
+        retain_all_changes=retain_all_changes,
     )
     written = await db.upsert_rows(
         spreadsheet_id=spreadsheet_id,

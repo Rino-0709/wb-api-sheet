@@ -13,7 +13,8 @@ from services.wildberries.client import WBRetryLaterError
 from services.wildberries.funnel import FunnelService
 from services.wildberries.schemas import FunnelRow
 from services.wildberries.spp import SppService
-from services.wildberries.token_tier import WB_TOKEN_BASIC, detect_wb_token_tier
+from services.wildberries.token_tier import WB_TOKEN_BASIC
+from services.wildberries.access import effective_token_tier
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,10 @@ def enrich_funnel_rows_with_spp(
     spp_map: dict[tuple[int, str], tuple[float, float]],
 ) -> list[FunnelRow]:
     for row in rows:
-        avg_spp, avg_price = spp_map.get((row.nm_id, row.date), (0.0, 0.0))
+        values = spp_map.get((row.nm_id, row.date))
+        if values is None or values[1] <= 0:
+            continue
+        avg_spp, avg_price = values
         row.spp_price = avg_price
         avg_price_before = (float(row.order_sum) / float(row.order_count)) if row.order_count > 0 else 0.0
         if avg_price_before > 0 and avg_price > 0:
@@ -75,7 +79,7 @@ async def sync_funnel_period_to_db(
     )
 
     if fetch_spp is None:
-        fetch_spp = detect_wb_token_tier(wb_api_key) != WB_TOKEN_BASIC
+        fetch_spp = effective_token_tier(wb_api_key) != WB_TOKEN_BASIC
 
     if allow_partial_on_rate_limit or max_retry_wait_seconds is not None:
         # Pre-fetch SPP map for the whole period in one request. We do this
@@ -106,7 +110,7 @@ async def sync_funnel_period_to_db(
                 )
         else:
             spp_map = {}
-            logger.info("Funnel partial sync: SPP prefetch skipped for Basic token")
+            logger.info("Funnel partial sync: using persisted orders for SPP enrichment")
 
         persisted_rows = 0
         last_persisted_day: date | None = None
@@ -168,7 +172,7 @@ async def sync_funnel_period_to_db(
         enrich_funnel_rows_with_spp(funnel_rows, spp_map)
     else:
         funnel_rows = await FunnelService(wb_api_key).fetch(date_from, date_to)
-        logger.info("Funnel sync: SPP enrichment skipped for Basic token")
+        logger.info("Funnel sync: using persisted orders for SPP enrichment")
 
     await db.replace_period(
         spreadsheet_id=spreadsheet_id,

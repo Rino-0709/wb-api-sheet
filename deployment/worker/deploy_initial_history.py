@@ -23,6 +23,13 @@ CABINET_FILES = {
     "worker": ("api/endpoints/sheets.py", "services/wildberries/client.py"),
     "bot": ("handlers/sheet.py", "keyboards/inline.py", "services/backend_service.py"),
 }
+SPP_FILES = (
+    "services/backfill_coordinator.py", "services/storage/funnel_db.py",
+    "services/storage/funnel_sync.py", "services/storage/order_events_sync.py",
+    "services/storage/orders_raw_db.py", "services/storage/rnp_cluster_metrics.py",
+    "services/wildberries/order_events.py", "services/wildberries/spp.py",
+    "services/wildberries/client.py", "scripts/repair_spp_history.py",
+)
 TARGETS = {
     "worker": ("77.91.115.226", "wb_rnp_prod_2026", "sheetsStatistic", (
         "api/endpoints/sheets.py", "services/backfill_coordinator.py",
@@ -53,7 +60,7 @@ unit = 'wb-sheets-worker.service' if worker else 'wb-client-bot.service'
 user = 'wbstatistic' if worker else 'wbclient'
 others = ['primeseller-web-api.service', 'postgresql@16-main.service'] if worker else [
     'wb-admin-bot.service', 'primeseller-web-client-bot.service', 'wb-worker-tunnel.service']
-assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy'}, 'Unknown rollout'
+assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy', 'spp-history'}, 'Unknown rollout'
 expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/initial_load.py', 'services/scheduler.py', 'services/sheets/master_builder.py',
     'services/storage/finance_db.py', 'services/storage/finance_detailed_sync.py',
@@ -67,6 +74,13 @@ if payload['rollout'] == 'cabinet-delete':
 if payload['rollout'] == 'cabinet-copy':
     assert not worker, 'Cabinet copy rollout is bot-only'
     expected = {'handlers/sheet.py'}
+if payload['rollout'] == 'spp-history':
+    assert worker, 'SPP rollout is worker-only'
+    expected = {'services/backfill_coordinator.py', 'services/storage/funnel_db.py',
+        'services/storage/funnel_sync.py', 'services/storage/order_events_sync.py',
+        'services/storage/orders_raw_db.py', 'services/storage/rnp_cluster_metrics.py',
+        'services/wildberries/order_events.py', 'services/wildberries/spp.py',
+        'services/wildberries/client.py', 'scripts/repair_spp_history.py'}
 backup, stage, stopped, installed = None, 'inspect', False, False
 
 def digest(data):
@@ -217,7 +231,7 @@ except Exception as exc:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", choices=TARGETS)
-    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy"), default="initial-history")
+    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy", "spp-history"), default="initial-history")
     parser.add_argument("--release", help="Reviewed Git revision; required for cabinet rollouts")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
@@ -231,6 +245,8 @@ def main():
         parser.error("cabinet rollouts require an explicit --release")
     if args.rollout == "cabinet-copy" and args.component != "bot":
         parser.error("cabinet-copy is bot-only")
+    if args.rollout == "spp-history" and args.component != "worker":
+        parser.error("spp-history is worker-only")
     repo = Path(__file__).resolve().parents[2]
     host, key, folder, files = TARGETS[args.component]
     base = RELEASE if args.rollout == "cabinet-delete" else BASE
@@ -239,6 +255,8 @@ def main():
         files = CABINET_FILES[args.component]
     if args.rollout == "cabinet-copy":
         base, overrides, files = "a009f33", {}, ("handlers/sheet.py",)
+    if args.rollout == "spp-history":
+        base, overrides, files = "881530a", {}, SPP_FILES
     bundle = {"component": args.component, "base": base, "base_overrides": overrides,
               "rollout": args.rollout,
               "release": subprocess.check_output(["git", "rev-parse", args.release or RELEASE], cwd=repo).decode().strip(),

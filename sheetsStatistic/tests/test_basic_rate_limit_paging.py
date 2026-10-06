@@ -28,7 +28,7 @@ def test_orders_backfill_starts_from_newest_day() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reduced_orders_metadata_finishes_after_latest_day(monkeypatch) -> None:
+async def test_reduced_orders_history_does_not_finish_after_first_page(monkeypatch) -> None:
     import services.backfill_coordinator as coordinator
 
     progress = ClientSyncProgress(
@@ -43,14 +43,15 @@ async def test_reduced_orders_metadata_finishes_after_latest_day(monkeypatch) ->
         return progress
 
     async def fake_sync(**kwargs):
-        assert kwargs["day"] == date(2026, 6, 12)
-        return 17
+        assert kwargs["cursor"] == "2026-05-14T00:00:00"
+        assert kwargs["retain_all_changes"] is True
+        return {"rows_written": 17, "response_rows": 17, "next_cursor": "2026-06-12T10:00:00"}
 
     async def fake_mark_success(client_id: int, stream_key: str, **kwargs):
         saved.update(kwargs)
 
     monkeypatch.setattr(coordinator, "_get_progress", fake_get_progress)
-    monkeypatch.setattr(coordinator, "sync_order_events_day_to_db", fake_sync)
+    monkeypatch.setattr(coordinator, "sync_order_events_page_to_db", fake_sync)
     monkeypatch.setattr(coordinator, "_mark_success", fake_mark_success)
     monkeypatch.setattr(
         coordinator,
@@ -68,9 +69,10 @@ async def test_reduced_orders_metadata_finishes_after_latest_day(monkeypatch) ->
     )
 
     assert changed is True
-    assert saved["cursor_date"] == date(2026, 6, 11)
-    assert saved["done"] is True
-    assert saved["checkpoint_extra"]["direction"] == _ORDERS_BACKFILL_DIRECTION
+    assert saved["cursor_date"] == date(2026, 5, 14)
+    assert saved["cursor_text"] == "2026-06-12T10:00:00"
+    assert saved["done"] is False
+    assert saved["checkpoint_extra"]["orders_mode"] == coordinator._ORDERS_SPP_MODE
 
 
 @pytest.mark.asyncio

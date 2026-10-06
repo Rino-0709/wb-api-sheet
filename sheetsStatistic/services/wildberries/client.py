@@ -210,9 +210,11 @@ class WBClient:
             raise WBServiceConfigurationError("WB endpoint has no reviewed quota; request not sent")
         bucket = request_budget.budget_key(self._api_key, self._base_url, method, path)
         page = request_budget.page_key(self._api_key, self._base_url, method, path, params, json)
-        # Finance already persists its single-page cursor; never replay a stalled page.
+        # These streams persist their page cursors; never replay a stalled/invalid page.
         replayable = (not path.rstrip("/").endswith("/status")
-                      and path.rstrip("/") != "/api/finance/v1/sales-reports/detailed")
+                      and path.rstrip("/") not in {
+                          "/api/finance/v1/sales-reports/detailed", "/api/v1/supplier/orders",
+                      })
         cached = await request_budget.read_page(page) if replayable else None
         fullstats = path.rstrip("/") == "/adv/v3/fullstats"
         if fullstats and cached is not None and "data" in cached and cached["data"] is None:

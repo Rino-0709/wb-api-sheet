@@ -135,11 +135,14 @@ class RnpClusterMetricsService:
             if row.nm_id not in nm_id_set:
                 continue
 
+            if row.order_count > 0 and row.order_sum > 0:
+                latest_price_before[row.nm_id] = round(float(row.order_sum) / row.order_count, 2)
             if row.spp_price > 0:
                 factor = 1 - (row.spp_discount or 0.0) / 100
                 latest_price_after[row.nm_id] = round(float(row.spp_price), 2)
                 latest_spp_pct[row.nm_id] = round(float(row.spp_discount or 0.0), 2)
-                latest_price_before[row.nm_id] = round((row.spp_price / factor) if factor > 0 else row.spp_price, 2)
+                if not (row.order_count > 0 and row.order_sum > 0) and factor > 0:
+                    latest_price_before[row.nm_id] = round(row.spp_price / factor, 2)
             if row.feedback_rating > 0:
                 latest_feedback_rating[row.nm_id] = round(float(row.feedback_rating), 2)
 
@@ -251,9 +254,6 @@ class RnpClusterMetricsService:
                 day.buyout_sum += member.buyout_sum
 
         for day_key, day in metrics.items():
-            price_before_values = [m.avg_price_before for m in day.members.values() if m.avg_price_before is not None]
-            price_after_values = [m.avg_price_after for m in day.members.values() if m.avg_price_after is not None]
-            spp_values = [m.spp_pct for m in day.members.values() if m.spp_pct is not None]
             rating_values = []
             for nm_id, member in day.members.items():
                 if member.feedback_rating is not None:
@@ -261,38 +261,15 @@ class RnpClusterMetricsService:
                 elif member_rating_history.get(nm_id):
                     rating_values.append(round(sum(member_rating_history[nm_id]) / len(member_rating_history[nm_id]), 2))
 
-            weighted_price_before = [
-                m.avg_price_before * m.order_count
-                for m in day.members.values()
-                if m.avg_price_before is not None and m.order_count > 0
-            ]
-            weighted_price_after = [
-                m.avg_price_after * m.order_count
-                for m in day.members.values()
-                if m.avg_price_after is not None and m.order_count > 0
-            ]
-            weighted_spp = [
-                m.spp_pct * m.order_count
-                for m in day.members.values()
-                if m.spp_pct is not None and m.order_count > 0
-            ]
-            total_order_weight = sum(
-                m.order_count
-                for m in day.members.values()
-                if m.order_count > 0
-            )
-            if total_order_weight > 0 and weighted_price_before:
-                day.avg_price_before = round(sum(weighted_price_before) / total_order_weight, 2)
-            elif price_before_values:
-                day.avg_price_before = round(sum(price_before_values) / len(price_before_values), 2)
-            if total_order_weight > 0 and weighted_price_after:
-                day.avg_price_after = round(sum(weighted_price_after) / total_order_weight, 2)
-            elif price_after_values:
-                day.avg_price_after = round(sum(price_after_values) / len(price_after_values), 2)
-            if total_order_weight > 0 and weighted_spp:
-                day.spp_pct = round(sum(weighted_spp) / total_order_weight, 2)
-            elif spp_values:
-                day.spp_pct = round(sum(spp_values) / len(spp_values), 2)
+            for field_name in ("avg_price_before", "avg_price_after", "spp_pct"):
+                known = [(getattr(m, field_name), m.order_count) for m in day.members.values()
+                         if getattr(m, field_name) is not None]
+                weight = sum(count for _, count in known if count > 0)
+                if weight:
+                    value = sum(value * count for value, count in known if count > 0) / weight
+                    setattr(day, field_name, round(value, 2))
+                elif known:
+                    setattr(day, field_name, round(sum(value for value, _ in known) / len(known), 2))
             if rating_values:
                 day.avg_rating = round(sum(rating_values) / len(rating_values), 2)
 

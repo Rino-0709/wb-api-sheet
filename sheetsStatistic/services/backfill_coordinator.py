@@ -42,6 +42,7 @@ from services.storage.funnel_db import FunnelDbService
 from services.storage.funnel_sync import sync_funnel_period_to_db
 from services.storage.order_events_sync import (
     sync_order_events_day_to_db,
+    sync_order_events_page_to_db,
 )
 from services.storage.paid_storage_db import PaidStorageDbService
 from services.storage.paid_storage_sync import resolve_telegram_id_by_spreadsheet
@@ -75,6 +76,7 @@ _CLIENT_RUNNERS: dict[int, asyncio.Task] = {}
 _CLIENT_REBUILD_RUNNERS: dict[int, asyncio.Task] = {}
 _CLIENT_SHEET_LOCKS: dict[int, asyncio.Lock] = {}
 _ORDERS_BACKFILL_DIRECTION = "newest_first"
+_ORDERS_SPP_MODE = "paged_spp_v1"
 _FUNNEL_BACKFILL_DIRECTION = "newest_first"
 
 @dataclass(frozen=True)
@@ -267,6 +269,16 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
             )
             due_specs.append(spec)
             continue
+        if (is_backfilling and settings.reduced_service_mode and spec.key == STREAM_ORDERS_RAW
+                and _progress_done(progress)
+                and (progress.checkpoint_json or {}).get("orders_mode") != _ORDERS_SPP_MODE):
+            checkpoint = _default_checkpoint(spec.interval_seconds)
+            checkpoint.update(target_date_from=date_from.isoformat(), target_date_to=date_to.isoformat(),
+                              initial_history=initial_period is not None, request_scope=uuid4().hex)
+            await _set_progress(client_id=client_id, stream_key=spec.key,
+                                cursor_date=date_from, cursor_text=None, checkpoint_json=checkpoint)
+            due_specs.append(spec)
+            continue
         if not (progress.checkpoint_json or {}).get("request_scope"):
             await _set_progress(client_id=client_id, stream_key=spec.key,
                                 cursor_date=progress.cursor_date, cursor_int=progress.cursor_int,
@@ -320,6 +332,8 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
                         replacement["direction"] = _FUNNEL_BACKFILL_DIRECTION
                     if spec.key == STREAM_ORDERS_RAW:
                         replacement["direction"] = _ORDERS_BACKFILL_DIRECTION
+                        if settings.reduced_service_mode:
+                            replacement["target_date_from"] = _orders_refresh_start(state, pending_to).isoformat()
                     await _set_progress(client_id=client_id, stream_key=spec.key,
                         cursor_date=_initial_cursor_for_stream(spec.key, pending_from, pending_to),
                         cursor_int=0 if spec.key == STREAM_FEEDBACKS else None,
@@ -451,6 +465,14 @@ def _initial_cursor_for_stream(
     return None
 
 
+def _orders_refresh_start(checkpoint: dict, date_to: date) -> date:
+    # Upgrade legacy one-day caches once; then fetch changes with a two-day overlap.
+    floor = date_to - timedelta(days=89)
+    if checkpoint.get("orders_mode") == _ORDERS_SPP_MODE and checkpoint.get("target_date_to"):
+        return max(floor, min(date_to, date.fromisoformat(checkpoint["target_date_to"])) - timedelta(days=1))
+    return floor
+
+
 async def prepare_client_background_streams(
     *,
     client_id: int,
@@ -465,6 +487,8 @@ async def prepare_client_background_streams(
         stream_from = date_to - timedelta(days=13) if spec.key == STREAM_FUNNEL else date_from
         progress = await _get_progress(client_id, spec.key)
         checkpoint = dict(progress.checkpoint_json or {}) if progress else {}
+        if settings.reduced_service_mode and spec.key == STREAM_ORDERS_RAW:
+            stream_from = _orders_refresh_start(checkpoint, date_to)
         if spec.key == STREAM_FUNNEL and checkpoint.get("target_date_to"):
             # Keep every missing day even after an outage longer than the rolling window.
             stream_from = min(stream_from, date.fromisoformat(checkpoint["target_date_to"]) + timedelta(days=1))
@@ -475,6 +499,13 @@ async def prepare_client_background_streams(
                  and checkpoint["target_date_from"] <= stream_from.isoformat()))
             and checkpoint.get("target_date_to") == date_to.isoformat()
         )
+        if (settings.reduced_service_mode and spec.key == STREAM_ORDERS_RAW
+                and checkpoint.get("orders_mode") == _ORDERS_SPP_MODE
+                and checkpoint.get("target_date_to") == date_to.isoformat()):
+            same_target = True
+        if (settings.reduced_service_mode and spec.key == STREAM_ORDERS_RAW
+                and checkpoint.get("orders_mode") != _ORDERS_SPP_MODE):
+            same_target = False
         if same_target:
             continue
         if progress and not _progress_done(progress):
@@ -679,8 +710,7 @@ async def _mark_success(
 def _stream_specs() -> tuple[_StreamSpec, ...]:
     if settings.reduced_service_mode:
         return (
-            # Reduced mode keeps raw orders only as a one-shot metadata cache
-            # for barcode/size enrichment during onboarding.
+            # Full paginated orders history also supplies prices/SPP for both RNPs.
             _StreamSpec(STREAM_ORDERS_RAW, 3 * 60 * 60, _process_orders_raw),
             _StreamSpec(STREAM_FUNNEL, 30 * 60, _process_funnel),
             _StreamSpec(STREAM_ADS, 60 * 60, _process_ads),
@@ -734,6 +764,32 @@ async def _process_orders_raw(
         progress.checkpoint_json or _default_checkpoint(spec.interval_seconds)
     ) if progress else _default_checkpoint(spec.interval_seconds)
 
+    if settings.reduced_service_mode:
+        cursor = (progress.cursor_text if progress and checkpoint.get("orders_mode") == _ORDERS_SPP_MODE else None)
+        cursor = cursor or f"{date_from.isoformat()}T00:00:00"
+        extra = {"orders_mode": _ORDERS_SPP_MODE}
+        if checkpoint.get("spp_repair"):
+            extra["spp_repair"] = True
+        try:
+            page = await sync_order_events_page_to_db(
+                spreadsheet_id=spreadsheet_id, wb_api_key=wb_api_key,
+                date_from=date_from, date_to=date_to, cursor=cursor,
+                max_retry_wait_seconds=0, retain_all_changes=True,
+            )
+        except WBRetryLaterError as exc:
+            await _mark_retry(client_id, stream_key, cursor_date=date_from,
+                cursor_text=cursor, retry_after_seconds=exc.retry_after_seconds,
+                interval_seconds=spec.interval_seconds, error_text=str(exc), checkpoint_extra=extra)
+            return False
+        done = page["response_rows"] == 0
+        enriched = 0
+        if done:
+            enriched = await FunnelDbService().refresh_spp_from_orders(spreadsheet_id)
+        await _mark_success(client_id, stream_key, cursor_date=date_from,
+            cursor_text=page["next_cursor"] or cursor, interval_seconds=spec.interval_seconds,
+            rows_written=page["rows_written"], done=done, checkpoint_extra=extra)
+        return page["rows_written"] > 0 or enriched > 0
+
     # Migrate unfinished checkpoints created by the old oldest-first flow.
     if checkpoint.get("direction") != _ORDERS_BACKFILL_DIRECTION:
         current_day = date_to
@@ -779,7 +835,7 @@ async def _process_orders_raw(
         cursor_date=next_day,
         interval_seconds=spec.interval_seconds,
         rows_written=rows,
-        done=settings.reduced_service_mode or next_day < date_from,
+        done=next_day < date_from,
         checkpoint_extra={"direction": _ORDERS_BACKFILL_DIRECTION},
     )
     return rows > 0
@@ -872,7 +928,7 @@ async def _process_funnel(
             date_to=period_end,
             max_retry_wait_seconds=0,
             allow_partial_on_rate_limit=True,
-            fetch_spp=False,
+            fetch_spp=False,  # Orders stream persists SPP source; DB enrichment is automatic.
             return_result=True,
         )
     except WBRetryLaterError as exc:

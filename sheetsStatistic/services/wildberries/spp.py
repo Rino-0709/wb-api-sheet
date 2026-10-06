@@ -7,9 +7,8 @@ The orders endpoint behaves like a stream from `dateFrom`, not a strict
 "one day only" snapshot. The previous implementation requested one day at a
 time with `flag=1`, which resulted in empty SPP values in our PostgreSQL cache.
 
-This service now mirrors the already-working OrdersService strategy:
-- one request from `date_from`
-- `flag=0`
+The direct helper uses the same complete orders pagination as the scheduler:
+- `flag=0`, continue until an empty response
 - filter rows locally to [date_from, date_to]
 - aggregate by (date, nmId)
 """
@@ -22,8 +21,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from config import settings
-from services.wildberries.client import WBClient
+from services.wildberries.order_events import OrderEventsService
 from utils.date_utils import fmt_date
 
 
@@ -45,22 +43,17 @@ class SppService:
         date_to: date,
         on_day_done: Callable | None = None,
     ) -> SppMap:
-        date_from_str = f"{fmt_date(date_from)}T00:00:00"
         logger.info(
             f"SppService: fetching orders-derived SPP for "
             f"{fmt_date(date_from)} -> {fmt_date(date_to)}"
         )
 
-        async with WBClient(
+        rows = await OrderEventsService(
             self._api_key,
-            settings.wb_statistics_base_url,
             max_retry_wait_seconds=self._max_retry_wait_seconds,
-        ) as client:
-            resp = await client.get(
-                self._PATH,
-                params={"dateFrom": date_from_str, "flag": 0},
-            )
-
+        ).fetch_range_fast(date_from, date_to)
+        resp = [{"date": row.order_datetime, "nmId": row.nm_id, "isCancel": row.is_cancel,
+                 "spp": row.spp, "finishedPrice": row.finished_price} for row in rows]
         result = self._parse_period(resp, date_from, date_to)
         logger.info(f"SppService: done - {len(result)} (nm_id, date) entries")
 
@@ -83,7 +76,7 @@ class SppService:
         for item in resp:
             if not isinstance(item, dict):
                 continue
-            if bool(item.get("isCancel", False)):
+            if bool(item.get("isCancel", False)) or float(item.get("finishedPrice") or 0) <= 0:
                 continue
 
             raw_date = str(item.get("date") or item.get("lastChangeDate") or "")
@@ -107,16 +100,8 @@ class SppService:
                 if item.get("spp") is not None
             ]
 
-            def _price(it: dict[str, Any]) -> float:
-                if (v := it.get("finishedPrice")) is not None:
-                    return float(v or 0)
-                if (v := it.get("priceWithDisc")) is not None:
-                    return float(v or 0)
-                total = float(it.get("totalPrice", 0) or 0)
-                disc = float(it.get("discountPercent", 0) or 0)
-                return round(total * (1 - disc / 100), 2)
-
-            prices = [_price(item) for item in items]
+            # A seller price is not a valid substitute for the missing buyer price.
+            prices = [float(item["finishedPrice"]) for item in items]
             avg_spp = round(sum(spps) / len(spps), 2) if spps else 0.0
             avg_price = round(sum(prices) / len(prices), 2) if prices else 0.0
             result[(nm_id, day_str)] = (avg_spp, avg_price)

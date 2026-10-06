@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.dialects.postgresql import insert
 
 from database.engine import create_tables
@@ -10,7 +10,7 @@ from database.models import SupplierOrderRaw
 from database.session import get_session
 from services.wildberries.schemas import OrderEventRow
 
-_POSTGRES_SAFE_BATCH_SIZE = 1000
+_POSTGRES_SAFE_BATCH_SIZE = 500
 _MSK = timezone(timedelta(hours=3))
 
 
@@ -118,6 +118,12 @@ class OrdersRawDbService:
         telegram_id: int | None = None,
     ) -> int:
         payloads = [_row_to_payload(spreadsheet_id, row, telegram_id) for row in rows if row.srid]
+        latest = {}
+        for payload in payloads:
+            old = latest.get(payload["srid"])
+            if old is None or payload["last_change_datetime"] >= old["last_change_datetime"]:
+                latest[payload["srid"]] = payload
+        payloads = list(latest.values())
         if not payloads:
             return 0
         async with get_session() as session:
@@ -151,14 +157,15 @@ class OrdersRawDbService:
                             "is_realization": excluded.is_realization,
                             "total_price": excluded.total_price,
                             "discount_percent": excluded.discount_percent,
-                            "spp": excluded.spp,
-                            "finished_price": excluded.finished_price,
+                            "spp": case((excluded.finished_price > 0, excluded.spp), else_=SupplierOrderRaw.spp),
+                            "finished_price": case((excluded.finished_price > 0, excluded.finished_price), else_=SupplierOrderRaw.finished_price),
                             "price_with_disc": excluded.price_with_disc,
                             "is_cancel": excluded.is_cancel,
                             "sticker": excluded.sticker,
                             "g_number": excluded.g_number,
                             "updated_at": datetime.now(timezone.utc),
                         },
+                        where=excluded.last_change_datetime >= SupplierOrderRaw.last_change_datetime,
                     )
                 )
         return len(payloads)

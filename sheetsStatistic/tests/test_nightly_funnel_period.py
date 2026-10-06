@@ -24,7 +24,8 @@ async def test_nightly_only_funnel_is_fourteen_days(monkeypatch):
         state = args["checkpoint_json"]
         assert state["target_date_to"] == "2026-09-10"
         assert state["target_date_from"] == (
-            "2026-08-28" if args["stream_key"] == coordinator.STREAM_FUNNEL else "2026-08-12")
+            "2026-08-28" if args["stream_key"] == coordinator.STREAM_FUNNEL else
+            "2026-06-13" if args["stream_key"] == coordinator.STREAM_ORDERS_RAW else "2026-08-12")
 
 
 @pytest.mark.asyncio

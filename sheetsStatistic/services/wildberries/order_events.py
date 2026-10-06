@@ -91,45 +91,21 @@ class OrderEventsService:
         """
         cursor = f"{fmt_date(date_from)}T00:00:00"
         all_rows: list[OrderEventRow] = []
-        seen_cursors: set[str] = set()
-
-        async with WBClient(
-            self._api_key,
-            settings.wb_statistics_base_url,
-            max_retry_wait_seconds=self._max_retry_wait_seconds,
-        ) as client:
-            while True:
-                logger.info(f"Fetching fast raw order range batch from cursor {cursor}")
-                resp = await client.get(
-                    self._PATH,
-                    params={"dateFrom": cursor, "flag": 0},
-                )
-                rows = self._parse_rows(resp)
-                if not rows:
-                    break
-
-                for row in rows:
-                    row_matches_period = False
-                    if row.order_datetime and len(row.order_datetime) >= 10:
-                        order_day = date.fromisoformat(row.order_datetime[:10])
-                        row_matches_period = date_from <= order_day <= date_to
-                    if not row_matches_period and row.cancel_datetime and len(row.cancel_datetime) >= 10:
-                        cancel_day = date.fromisoformat(row.cancel_datetime[:10])
-                        row_matches_period = date_from <= cancel_day <= date_to
-                    if row_matches_period:
-                        all_rows.append(row)
-
-                next_cursor = rows[-1].last_change_datetime
-                if not next_cursor or next_cursor in seen_cursors:
-                    break
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
+        while True:
+            rows, next_cursor, response_rows = await self.fetch_range_page(
+                cursor=cursor, date_from=date_from, date_to=date_to,
+            )
+            all_rows.extend(rows)
+            if response_rows == 0:
+                break
+            cursor = next_cursor
 
         logger.info(
             f"Fast raw order range fetched for {date_from.isoformat()} -> {date_to.isoformat()}: "
             f"{len(all_rows)} filtered rows"
         )
-        return all_rows
+        # Inclusive page boundaries must not give the same order extra weight.
+        return list({row.srid: row for row in all_rows}.values())
 
     async def fetch_range_page(
         self,
@@ -137,6 +113,7 @@ class OrderEventsService:
         cursor: str,
         date_from: date,
         date_to: date,
+        retain_all_changes: bool = False,
     ) -> tuple[list[OrderEventRow], str | None, int]:
         """Fetch and filter exactly one flag=0 page.
 
@@ -155,7 +132,18 @@ class OrderEventsService:
                 params={"dateFrom": cursor, "flag": 0},
             )
 
+        # Only an explicit empty array is end-of-stream, never null/an error body.
+        if not isinstance(resp, list) or any(not isinstance(item, dict) for item in resp):
+            raise ValueError("Invalid WB orders page: expected an array of orders")
         rows = self._parse_rows(resp)
+        next_cursor = rows[-1].last_change_datetime if rows else None
+        if rows:
+            if any(not row.srid or not row.order_datetime for row in rows):
+                raise ValueError("Invalid WB orders page: missing order identity/date")
+            if not next_cursor or datetime.fromisoformat(next_cursor) <= datetime.fromisoformat(cursor):
+                raise ValueError("WB orders pagination did not advance; refusing incomplete history")
+        if retain_all_changes:
+            return rows, next_cursor, len(rows)
         filtered_rows: list[OrderEventRow] = []
         for row in rows:
             row_matches_period = False
@@ -168,7 +156,6 @@ class OrderEventsService:
             if row_matches_period:
                 filtered_rows.append(row)
 
-        next_cursor = rows[-1].last_change_datetime if rows else None
         return filtered_rows, next_cursor, len(rows)
 
     def _parse_rows(self, resp: object) -> list[OrderEventRow]:

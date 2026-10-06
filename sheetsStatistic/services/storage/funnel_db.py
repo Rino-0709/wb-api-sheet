@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from database.engine import create_tables
@@ -11,6 +11,35 @@ from database.session import get_session
 from services.wildberries.schemas import FunnelRow
 
 _POSTGRES_SAFE_BATCH_SIZE = 1000
+
+
+async def _lock_spp(session, spreadsheet_id: str) -> None:
+    # Serialise price enrichment with funnel writes, whichever stream finishes first.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                          {"key": "funnel-spp:" + spreadsheet_id})
+
+
+async def _refresh_spp(session, spreadsheet_id: str, date_from: date, date_to: date) -> int:
+    result = await session.execute(text("""
+        WITH prices AS (
+            SELECT report_date, nm_id, avg(finished_price) AS price, avg(spp) AS discount
+            FROM supplier_order_raw
+            WHERE spreadsheet_id = :sheet AND report_date BETWEEN :start AND :end
+              AND NOT is_cancel AND finished_price > 0
+            GROUP BY report_date, nm_id
+        ), enriched AS (
+            SELECT f.id, round(p.price::numeric, 2)::float AS price,
+                CASE WHEN f.order_count > 0 AND f.order_sum > 0 THEN
+                    greatest(0, round((100 * (1 - p.price / (f.order_sum / f.order_count)))::numeric, 2))::float
+                ELSE round(p.discount::numeric, 2)::float END AS discount
+            FROM funnel_daily f JOIN prices p USING (report_date, nm_id)
+            WHERE f.spreadsheet_id = :sheet
+        )
+        UPDATE funnel_daily f SET spp_price = e.price, spp_discount = e.discount
+        FROM enriched e WHERE f.id = e.id
+          AND (f.spp_price IS DISTINCT FROM e.price OR f.spp_discount IS DISTINCT FROM e.discount)
+    """), {"sheet": spreadsheet_id, "start": date_from, "end": date_to})
+    return result.rowcount
 
 
 def _row_to_payload(
@@ -73,6 +102,13 @@ class FunnelDbService:
     async def ensure_tables(self) -> None:
         await create_tables()
 
+    async def refresh_spp_from_orders(
+        self, spreadsheet_id: str, date_from: date = date.min, date_to: date = date.max,
+    ) -> int:
+        async with get_session() as session:
+            await _lock_spp(session, spreadsheet_id)
+            return await _refresh_spp(session, spreadsheet_id, date_from, date_to)
+
     async def replace_period(
         self,
         spreadsheet_id: str,
@@ -83,6 +119,16 @@ class FunnelDbService:
     ) -> None:
         payloads = [_row_to_payload(spreadsheet_id, row, telegram_id) for row in rows]
         async with get_session() as session:
+            await _lock_spp(session, spreadsheet_id)
+            existing = (await session.execute(select(
+                FunnelDaily.report_date, FunnelDaily.nm_id, FunnelDaily.spp_price, FunnelDaily.spp_discount,
+            ).where(FunnelDaily.spreadsheet_id == spreadsheet_id,
+                    FunnelDaily.report_date.between(date_from, date_to), FunnelDaily.spp_price > 0))).all()
+            saved_prices = {(r.report_date, r.nm_id): r for r in existing}
+            for payload in payloads:
+                saved = saved_prices.get((payload["report_date"], payload["nm_id"]))
+                if payload["spp_price"] <= 0 and saved is not None:
+                    payload.update(spp_price=saved.spp_price, spp_discount=saved.spp_discount)
             await session.execute(
                 delete(FunnelDaily).where(
                     FunnelDaily.spreadsheet_id == spreadsheet_id,
@@ -96,6 +142,7 @@ class FunnelDbService:
                     continue
                 stmt = insert(FunnelDaily).values(batch)
                 await session.execute(stmt)
+            await _refresh_spp(session, spreadsheet_id, date_from, date_to)
 
     async def upsert_rows(
         self,
@@ -107,6 +154,7 @@ class FunnelDbService:
         if not payloads:
             return
         async with get_session() as session:
+            await _lock_spp(session, spreadsheet_id)
             for batch_start in range(0, len(payloads), _POSTGRES_SAFE_BATCH_SIZE):
                 batch = payloads[batch_start : batch_start + _POSTGRES_SAFE_BATCH_SIZE]
                 if not batch:
@@ -136,11 +184,19 @@ class FunnelDbService:
                         "spp_price",
                     )
                 }
+                for col in ("spp_price", "spp_discount"):
+                    update_cols[col] = case(
+                        (stmt.excluded.spp_price > 0, getattr(stmt.excluded, col)),
+                        else_=getattr(FunnelDaily, col),
+                    )
                 stmt = stmt.on_conflict_do_update(
                     constraint="uq_funnel_daily_sheet_date_nm",
                     set_=update_cols,
                 )
                 await session.execute(stmt)
+            await _refresh_spp(session, spreadsheet_id,
+                               min(p["report_date"] for p in payloads),
+                               max(p["report_date"] for p in payloads))
 
     async def get_rows(
         self,
