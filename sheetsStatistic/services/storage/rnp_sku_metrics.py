@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from database.models import ManualInputValue
 from database.session import get_session
+from services.external_marketing import external_target_matches
 from services.storage.ad_campaigns_db import AdCampaignsDbService
 from services.storage.feedbacks_db import FeedbacksDbService
 from services.storage.finance_db import FinanceDbService
@@ -464,7 +465,6 @@ async def _load_external_ads_by_day(
             )
         ).scalars().all()
 
-    vendor_code_lc = vendor_code.lower()
     for raw in rows:
         if not raw:
             continue
@@ -488,7 +488,7 @@ async def _load_external_ads_by_day(
             continue
         if not vendors_blob:
             continue
-        if vendor_code_lc not in vendors_blob:
+        if not external_target_matches(left[7], vendor_code):
             continue
         days_count = max((end_date - start_date).days + 1, 1)
         daily_budget = total_budget / days_count

@@ -228,6 +228,28 @@ def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_ext
     assert all(row <= 141 for row, _ in service.cells)
 
 
+@pytest.mark.parametrize("fast", [False, True])
+def test_external_ad_rows_are_matched_once_in_both_refresh_modes(no_external_io, data_sources, fast):
+    from services.external_marketing import external_marketing_formula
+
+    service = CompactSheets()
+    build(no_external_io, service, fast=fast)
+    targets = ["$A$1"] + [
+        f'IFERROR(INDEX(\'_Технический\'!$B$4:$B$33;{index});"")'
+        for index in range(1, 31)
+    ]
+    expected = '=IF($A$1="";"";' + external_marketing_formula("E$4", targets)[1:] + ')'
+    assert service.cells[125, 5] == expected
+    assert expected.count("SUMPRODUCT(") == 1
+    assert "SEARCH(" not in expected
+    assert len(expected) < 10_000
+    service.group = "B"
+    build(no_external_io, service, fast=True)
+    assert service.cells[125, 5] == expected
+    assert not any(item['range'] == "'РНП по склейке'!E6:E141"
+                   for body in service.writes for item in body['data'])
+
+
 def test_switch_and_deselect_clear_old_details_without_rebuilding_layout(no_external_io, data_sources):
     service = CompactSheets()
     build(no_external_io, service, fast=True)

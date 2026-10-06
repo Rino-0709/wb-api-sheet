@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from database.models import ManualInputValue
 from database.session import get_session
+from services.external_marketing import external_marketing_formula, external_target_matches
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
@@ -164,29 +165,7 @@ async def create_rnp_cluster_sheet(
         )
 
     def _external_marketing_per_day(vendor_expr: str, col: str) -> str:
-        """External-marketing spend on day {col}$4 for one
-        vendor/cluster, taken from the 'Внешняя реклама и самовыкупы'
-        sheet. Each row's price (G) is spread evenly across [B..C]
-        and rows where H contains the vendor are kept.
-        Returns 0 (number) when the vendor cell is empty so callers
-        can sum it across cluster members."""
-        start_ref = "'Внешняя реклама и самовыкупы'!$B$5:$B$1000"
-        end_ref = "'Внешняя реклама и самовыкупы'!$C$5:$C$1000"
-        start_date_expr = _sheet_date_value_expr(start_ref)
-        end_date_expr = _sheet_date_value_expr(end_ref)
-        target_date_expr = _sheet_date_value_expr(f"{col}$4")
-        return (
-            f'IF({vendor_expr}="";0;'
-            f'IFERROR(SUMPRODUCT('
-            f'({start_ref}<>"")*'
-            f'({end_ref}<>"")*'
-            f'({start_date_expr}<={target_date_expr})*'
-            f'({end_date_expr}>={target_date_expr})*'
-            f'ISNUMBER(SEARCH({vendor_expr};\'Внешняя реклама и самовыкупы\'!$H$5:$H$1000))*'
-            f'IFERROR(\'Внешняя реклама и самовыкупы\'!$G$5:$G$1000/'
-            f'({end_date_expr}-{start_date_expr}+1);0)'
-            f');0))'
-        )
+        return external_marketing_formula(f"{col}$4", [vendor_expr])[1:]
 
 
     def _funnel_group_sum(src_col: str, col: str) -> str:
@@ -664,10 +643,14 @@ async def create_rnp_cluster_sheet(
                         if overlap_start <= overlap_end:
                             days_count = max((end_date - start_date).days + 1, 1)
                             daily_budget = total_budget / days_count
-                            if matched_vendors:
+                            marketing_vendors = [
+                                vendor for vendor in vendor_codes_lc
+                                if external_target_matches(left[7], vendor)
+                            ]
+                            if marketing_vendors:
                                 for offset in range((overlap_end - overlap_start).days + 1):
                                     day_key = (overlap_start + timedelta(days=offset)).isoformat()
-                                    for vendor_lc in matched_vendors:
+                                    for vendor_lc in marketing_vendors:
                                         external_marketing_by_vendor_day.setdefault(vendor_lc, {}).setdefault(day_key, 0.0)
                                         external_marketing_by_vendor_day[vendor_lc][day_key] += daily_budget
 
@@ -1172,10 +1155,8 @@ async def create_rnp_cluster_sheet(
                 elif key == "frozen_profit":
                     formula = f'=IF(OR({col}{row_by_key["frozen_revenue"]}="-";{col}{row_by_key["frozen_cost"]}="-");"-";N({col}{row_by_key["frozen_revenue"]})-N({col}{row_by_key["frozen_cost"]}))'
                 elif key == "external_marketing":
-                    terms = [_external_marketing_per_day("$A$1", col)]
-                    for i in range(1, MAX_MEMBERS + 1):
-                        terms.append(_external_marketing_per_day(_member_vendor_expr(i), col))
-                    formula = '=IF($A$1="";"";' + "+".join(f'N({term})' for term in terms) + ")"
+                    targets = ["$A$1"] + [_member_vendor_expr(i) for i in range(1, MAX_MEMBERS + 1)]
+                    formula = external_marketing_formula(f"{col}$4", targets)
                 elif key == "total_marketing":
                     formula = f'=IF(OR({col}{row_by_key["external_marketing"]}="-";{col}{row_by_key["ad_spend"]}="-");"-";N({col}{row_by_key["external_marketing"]})+N({col}{row_by_key["ad_spend"]}))'
                 elif key in {"marketing_pct", "should_spend"}:

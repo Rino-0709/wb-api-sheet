@@ -60,6 +60,7 @@ from typing import Any
 
 from loguru import logger
 
+from services.external_marketing import external_marketing_formula
 from services.sheets.auth import get_sheets_service
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.funnel_db import FunnelDbService
@@ -2007,8 +2008,8 @@ class RnpSkuBuilder:
         put_formula(106, f"=IFERROR({col_letter}102-{col_letter}98;\"\")")
         put_formula(107, f"=IFERROR({col_letter}103-{col_letter}99;\"\")")
         put_formula(108, f"=IFERROR({col_letter}104-{col_letter}100;\"\")")
-        # row 110 — внешний маркетинг, посчитанный на сервере.
-        put(110, _round(m.external_ad_spend_rub))
+        # Keep manual placements live even before their DB sync completes.
+        put_formula(110, external_marketing_formula(f"{col_letter}$4", ["$B$1"]))
         put_formula(112, f"=IFERROR({col_letter}32+{col_letter}110;{col_letter}32)")
         # row 114 — % маркетинга от заказов руб (E9). Берётся из планинга
         # (manual_input_value: planning + planning_variant) с учётом
