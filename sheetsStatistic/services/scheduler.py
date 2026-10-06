@@ -364,6 +364,8 @@ def add_wb_tariffs_nightly_job() -> None:
     then repaints every active spreadsheet's 'Тарифы и комиссии WB' tab.
     """
     if settings.reduced_service_mode:
+        if scheduler.get_job("wb_tariffs_nightly"):
+            scheduler.remove_job("wb_tariffs_nightly")
         logger.info("Reduced mode: skipping nightly WB tariffs refresh")
         return
     base_hour = int(settings.scheduler_base_hour or 0) % 24

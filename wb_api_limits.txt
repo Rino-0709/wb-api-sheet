@@ -39,6 +39,11 @@ Path | Basic seconds | Personal/Service seconds
 
 Tariff 60-second floors are conservative local settings, NOT verified current
 official limits. They must not be used as evidence for a complete docs audit.
+Tariff catalogue refresh is DISABLED with REDUCED_SERVICE_MODE=true: box,
+pallet, commission and return are not scheduled or fetched by the nightly task.
+Old tariff jobs are removed when scheduling is reconciled; the task itself also
+returns before API/DB/Sheets work. Fetchers, quotas and stored data are retained
+for full-mode/site use. This inventory is not a list of active paid requests.
 Marketplace Basic uses 0.4 s conservatively (150/min); normal 0.2 s (300/min).
 
 Current supplied Basic allowances (all burst=1)

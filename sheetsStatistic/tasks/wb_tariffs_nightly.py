@@ -28,6 +28,10 @@ from utils.date_utils import msk_today
 
 
 async def run_wb_tariffs_nightly() -> None:
+    # Also guard stale scheduled jobs and direct calls, before any API/DB work.
+    if settings.reduced_service_mode:
+        logger.info("Reduced mode: WB tariff catalogue is unused; refresh disabled")
+        return
     api_key = (settings.wb_test_api_key or "").strip()
     if not api_key:
         logger.warning("WB tariffs nightly: WB_TEST_API_KEY is not set, skipping")
