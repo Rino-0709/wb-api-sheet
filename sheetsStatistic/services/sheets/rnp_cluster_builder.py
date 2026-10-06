@@ -1618,20 +1618,21 @@ async def create_rnp_cluster_sheet(
             _set_summary_value("cost_sum", col_idx, _num_value(round(day_cost_sum, 2)) if has_any_cost else "")
 
             finance_totals = finance_totals_by_day.get(day_key)
-            wb_commission_total = float((finance_totals or {}).get("wb_commission_rub") or 0.0)
-            acquiring_total = float((finance_totals or {}).get("acquiring_rub") or 0.0)
+            # Preserve source signs and reconcile the displayed components to cents.
+            wb_commission_total = round(float((finance_totals or {}).get("wb_commission_rub") or 0.0), 2)
+            acquiring_total = round(float((finance_totals or {}).get("acquiring_rub") or 0.0), 2)
             logistics_to_total = float((finance_totals or {}).get("logistics_to_rub") or 0.0)
             logistics_back_total = float((finance_totals or {}).get("logistics_back_rub") or 0.0)
             commission_total_rub = wb_commission_total + acquiring_total
             has_finance = bool(finance_totals)
 
             if has_finance:
-                _set_summary_value("commission_avg", col_idx, _num_value(abs(wb_commission_total)))
-                _set_summary_value("commission_pct", col_idx, _num_value(abs(acquiring_total)))
+                _set_summary_value("commission_avg", col_idx, _num_value(wb_commission_total))
+                _set_summary_value("commission_pct", col_idx, _num_value(acquiring_total))
             else:
                 _set_summary_value("commission_avg", col_idx, "-")
                 _set_summary_value("commission_pct", col_idx, "-")
-            _set_summary_value("commission_rub", col_idx, _num_value(abs(commission_total_rub)) if has_finance else "-")
+            _set_summary_value("commission_rub", col_idx, _num_value(commission_total_rub) if has_finance else "-")
             _set_summary_value("logistics_to", col_idx, _num_value(logistics_to_total) if logistics_to_total > 0 else "-")
             _set_summary_value("logistics_back", col_idx, _num_value(logistics_back_total))
             if (logistics_to_total + logistics_back_total) > 0:

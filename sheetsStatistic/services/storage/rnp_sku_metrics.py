@@ -284,8 +284,9 @@ class RnpSkuMetricsService:
             day.ad_spend_unified = round(day.ad_spend_unified, 2)
             day.logistics_to_customer_rub = abs(round(day.logistics_to_customer_rub, 2))
             day.logistics_return_rub = abs(round(day.logistics_return_rub, 2))
-            day.wb_commission_rub = abs(round(day.wb_commission_rub, 2))
-            day.acquiring_rub = abs(round(day.acquiring_rub, 2))
+            # Keep WB's signed remuneration/adjustments, not their magnitudes.
+            day.wb_commission_rub = round(day.wb_commission_rub, 2)
+            day.acquiring_rub = round(day.acquiring_rub, 2)
             day.paid_storage_rub = abs(round(day.paid_storage_rub, 2))
             day.paid_acceptance_rub = abs(round(day.paid_acceptance_rub, 2))
             day.external_ad_spend_rub = round(float(external_ads_by_day.get(day_key, 0.0)), 2)

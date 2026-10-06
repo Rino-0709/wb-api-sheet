@@ -37,6 +37,7 @@ EXTERNAL_MARKETING_FILES = (
 )
 RNP_SUMMARY_FILES = ("services/sheets/rnp_cluster_builder.py", "services/sheets/rnp_sku_builder.py")
 SKU_PLANNING_FILES = ("services/sheets/rnp_sku_builder.py", "scripts/build_planning_sheet.py")
+COMMISSION_SIGN_FILES = ("services/storage/rnp_sku_metrics.py", "services/sheets/rnp_cluster_builder.py")
 TARGETS = {
     "worker": ("77.91.115.226", "wb_rnp_prod_2026", "sheetsStatistic", (
         "api/endpoints/sheets.py", "services/backfill_coordinator.py",
@@ -67,7 +68,7 @@ unit = 'wb-sheets-worker.service' if worker else 'wb-client-bot.service'
 user = 'wbstatistic' if worker else 'wbclient'
 others = ['primeseller-web-api.service', 'postgresql@16-main.service'] if worker else [
     'wb-admin-bot.service', 'primeseller-web-client-bot.service', 'wb-worker-tunnel.service']
-assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy', 'spp-history', 'external-marketing', 'rnp-summaries', 'sku-planning'}, 'Unknown rollout'
+assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy', 'spp-history', 'external-marketing', 'rnp-summaries', 'sku-planning', 'commission-signs'}, 'Unknown rollout'
 expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/initial_load.py', 'services/scheduler.py', 'services/sheets/master_builder.py',
     'services/storage/finance_db.py', 'services/storage/finance_detailed_sync.py',
@@ -99,6 +100,9 @@ if payload['rollout'] == 'rnp-summaries':
 if payload['rollout'] == 'sku-planning':
     assert worker, 'SKU planning rollout is worker-only'
     expected = {'services/sheets/rnp_sku_builder.py', 'scripts/build_planning_sheet.py'}
+if payload['rollout'] == 'commission-signs':
+    assert worker, 'Commission signs rollout is worker-only'
+    expected = {'services/storage/rnp_sku_metrics.py', 'services/sheets/rnp_cluster_builder.py'}
 backup, stage, stopped, installed = None, 'inspect', False, False
 
 def digest(data):
@@ -251,7 +255,7 @@ except Exception as exc:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", choices=TARGETS)
-    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy", "spp-history", "external-marketing", "rnp-summaries", "sku-planning"), default="initial-history")
+    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy", "spp-history", "external-marketing", "rnp-summaries", "sku-planning", "commission-signs"), default="initial-history")
     parser.add_argument("--release", help="Reviewed Git revision; required for cabinet rollouts")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
@@ -273,6 +277,8 @@ def main():
         parser.error("rnp-summaries is worker-only")
     if args.rollout == "sku-planning" and args.component != "worker":
         parser.error("sku-planning is worker-only")
+    if args.rollout == "commission-signs" and args.component != "worker":
+        parser.error("commission-signs is worker-only")
     repo = Path(__file__).resolve().parents[2]
     host, key, folder, files = TARGETS[args.component]
     base = RELEASE if args.rollout == "cabinet-delete" else BASE
@@ -289,6 +295,8 @@ def main():
         base, overrides, files = "3fa74ea", {}, RNP_SUMMARY_FILES
     if args.rollout == "sku-planning":
         base, overrides, files = "779578d", {}, SKU_PLANNING_FILES
+    if args.rollout == "commission-signs":
+        base, overrides, files = "914766c", {}, COMMISSION_SIGN_FILES
     bundle = {"component": args.component, "base": base, "base_overrides": overrides,
               "rollout": args.rollout,
               "release": subprocess.check_output(["git", "rev-parse", args.release or RELEASE], cwd=repo).decode().strip(),
