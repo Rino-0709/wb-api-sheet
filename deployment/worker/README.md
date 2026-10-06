@@ -1,5 +1,60 @@
 # Worker service account
 
+## External marketing rollout (2026-10-06)
+
+Release `18d274f` deployed to worker `77.91.115.226` at 19:13 UTC. Four Python
+modules and the server-side Apps Script source asset were installed. Preflight
+matched the five paths against `9966b97`; no live-only changes were overwritten.
+No environment, dependencies, schema, DB records, bots or web API were changed.
+Worker health passed; unrelated service PIDs and the environment hash stayed
+unchanged. No new ERROR/traceback/429 or unexpected restarts appeared during the
+post-deploy observation. No WB requests were initiated by the repair.
+
+- Source backup: `/root/wbstatistic-releases/external-marketing-worker-18d274f-20261006T191313Z`.
+- BrandMart formula/input backup: `/root/wbstatistic-releases/external-marketing-brandmart-20261006T191534Z`.
+- Binding revalidated: cabinet 8, client 11, workbook
+  `1fYiBIYyfmBdV2CIpH4CxSm-srgQvS4-mD2RDk0zr2GM`.
+- Changed only `РНП по SKU!C110:DK110` and `РНП по склейке!E125:DC125`.
+  Existing dates, selected SKU/group, products, costs, groups, external placements,
+  self-buyouts and planning inputs matched before/after snapshots.
+- Verified every external-spend daily cell (97 SKU + 90 cluster) and all 27 weekly
+  cells against source placements, not just the totals. SKU C110 became 44,444;
+  cluster C125 changed from 88,888 to 44,444. Cluster C127 became 109,533.69.
+- Two Sheets writes, JSON sizes 649,925 and 1,597,574 bytes. Writes took 8.89 seconds;
+  writes plus readback verification took 11.20 seconds. This is a targeted repair,
+  not a full rebuild or a selector-switch benchmark.
+
+**Pending: bound Apps Script update in BrandMart and the template.** Copying the
+`.gs` source asset to the server does not update Google's bound script projects.
+Current worker OAuth grants only Sheets/Drive scopes, not Apps Script project
+access. The user was asked to install the reviewed `manual_storage_sync.gs` in
+both projects. Until then, an old `onOpen` can overwrite SKU row 110 with zeros.
+The new `MANUAL_SKU_FIELDS` excludes `Затраты на внешний маркетинг`; that row is
+now formula-derived, not a separate manual input. No bound project or template
+was changed or its update falsely inferred from the source asset deployment.
+
+Reproducible source rollout: `deploy_initial_history.py worker --rollout
+external-marketing --release 18d274f` (inspect), then `--apply`. It is a guarded
+one-shot command, not safe to rerun after later source changes. The scoped sheet
+helper is `repair_brandmart_external_marketing.py`, executed with the worker's
+Python from its working directory. It inspects by default; `--apply` backs up and
+writes only the two ranges. It rejects a recreated workbook, changed binding,
+unexpected layout or concurrent input changes. It does not install Apps Script.
+
+Before deploy: 415 backend tests passed, 3 skipped; 16 JavaScript tests passed.
+After adding five checks for the repair verifier: 420 backend tests passed,
+3 skipped; both deployment helpers passed Python compilation checks.
+This patch does not resolve the separately audited profit/commission, missing
+cost, stock-history, planning or unrelated summary issues.
+
+Rollback: stop only the worker, restore manifest-listed files with their original
+ownership/modes, remove only the newly introduced `services/external_marketing.py`,
+then start and health-check. Do not restore DB/env/quota state. For sheet rollback,
+review `before.json` and restore only its two `targets` value ranges, using
+`USER_ENTERED`, after checking that current cells have not been edited since the
+repair. Do not restore the input snapshot over later user edits. Rolling back
+reintroduces duplicated external spend and the stale SKU row.
+
 ## SPP history repair (2026-10-06)
 
 Release `59a106e` deployed to worker `77.91.115.226` at 18:11 UTC. Nine runtime

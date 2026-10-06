@@ -30,6 +30,11 @@ SPP_FILES = (
     "services/wildberries/order_events.py", "services/wildberries/spp.py",
     "services/wildberries/client.py", "scripts/repair_spp_history.py",
 )
+EXTERNAL_MARKETING_FILES = (
+    "services/external_marketing.py", "services/sheets/rnp_cluster_builder.py",
+    "services/sheets/rnp_sku_builder.py", "services/storage/rnp_sku_metrics.py",
+    "google_apps_script/manual_storage_sync.gs",
+)
 TARGETS = {
     "worker": ("77.91.115.226", "wb_rnp_prod_2026", "sheetsStatistic", (
         "api/endpoints/sheets.py", "services/backfill_coordinator.py",
@@ -60,7 +65,7 @@ unit = 'wb-sheets-worker.service' if worker else 'wb-client-bot.service'
 user = 'wbstatistic' if worker else 'wbclient'
 others = ['primeseller-web-api.service', 'postgresql@16-main.service'] if worker else [
     'wb-admin-bot.service', 'primeseller-web-client-bot.service', 'wb-worker-tunnel.service']
-assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy', 'spp-history'}, 'Unknown rollout'
+assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy', 'spp-history', 'external-marketing'}, 'Unknown rollout'
 expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/initial_load.py', 'services/scheduler.py', 'services/sheets/master_builder.py',
     'services/storage/finance_db.py', 'services/storage/finance_detailed_sync.py',
@@ -81,6 +86,11 @@ if payload['rollout'] == 'spp-history':
         'services/storage/orders_raw_db.py', 'services/storage/rnp_cluster_metrics.py',
         'services/wildberries/order_events.py', 'services/wildberries/spp.py',
         'services/wildberries/client.py', 'scripts/repair_spp_history.py'}
+if payload['rollout'] == 'external-marketing':
+    assert worker, 'External marketing rollout is worker-only'
+    expected = {'services/external_marketing.py', 'services/sheets/rnp_cluster_builder.py',
+        'services/sheets/rnp_sku_builder.py', 'services/storage/rnp_sku_metrics.py',
+        'google_apps_script/manual_storage_sync.gs'}
 backup, stage, stopped, installed = None, 'inspect', False, False
 
 def digest(data):
@@ -127,7 +137,8 @@ try:
         wanted = item['after'] if payload['action'] == 'start' else item['before']
         assert actual == wanted, 'Unexpected server source: ' + name
         assert digest(item['source'].encode()) == item['after'], 'Payload digest mismatch'
-        compile(item['source'], name, 'exec')
+        if name.endswith('.py'):
+            compile(item['source'], name, 'exec')
     print(json.dumps({'preflight': 'hashes_match', 'component': component,
                       'files': len(expected), 'release': payload['release']}), flush=True)
     if payload['action'] == 'inspect':
@@ -191,7 +202,8 @@ try:
     for name, item in payload['files'].items():
         path = root / name
         assert digest(path.read_bytes()) == item['after'], 'Installed hash mismatch'
-        compile(path.read_bytes(), str(path), 'exec')
+        if name.endswith('.py'):
+            compile(path.read_bytes(), str(path), 'exec')
     assert hashlib.sha256((root / '.env').read_bytes()).hexdigest() == env_hash, 'Environment changed'
     if not payload['defer_start']:
         stage = 'start'
@@ -231,7 +243,7 @@ except Exception as exc:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", choices=TARGETS)
-    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy", "spp-history"), default="initial-history")
+    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy", "spp-history", "external-marketing"), default="initial-history")
     parser.add_argument("--release", help="Reviewed Git revision; required for cabinet rollouts")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
@@ -247,6 +259,8 @@ def main():
         parser.error("cabinet-copy is bot-only")
     if args.rollout == "spp-history" and args.component != "worker":
         parser.error("spp-history is worker-only")
+    if args.rollout == "external-marketing" and args.component != "worker":
+        parser.error("external-marketing is worker-only")
     repo = Path(__file__).resolve().parents[2]
     host, key, folder, files = TARGETS[args.component]
     base = RELEASE if args.rollout == "cabinet-delete" else BASE
@@ -257,6 +271,8 @@ def main():
         base, overrides, files = "a009f33", {}, ("handlers/sheet.py",)
     if args.rollout == "spp-history":
         base, overrides, files = "881530a", {}, SPP_FILES
+    if args.rollout == "external-marketing":
+        base, overrides, files = "9966b97", {}, EXTERNAL_MARKETING_FILES
     bundle = {"component": args.component, "base": base, "base_overrides": overrides,
               "rollout": args.rollout,
               "release": subprocess.check_output(["git", "rev-parse", args.release or RELEASE], cwd=repo).decode().strip(),
