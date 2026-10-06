@@ -53,7 +53,7 @@ unit = 'wb-sheets-worker.service' if worker else 'wb-client-bot.service'
 user = 'wbstatistic' if worker else 'wbclient'
 others = ['primeseller-web-api.service', 'postgresql@16-main.service'] if worker else [
     'wb-admin-bot.service', 'primeseller-web-client-bot.service', 'wb-worker-tunnel.service']
-assert payload['rollout'] in {'initial-history', 'cabinet-delete'}, 'Unknown rollout'
+assert payload['rollout'] in {'initial-history', 'cabinet-delete', 'cabinet-copy'}, 'Unknown rollout'
 expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/initial_load.py', 'services/scheduler.py', 'services/sheets/master_builder.py',
     'services/storage/finance_db.py', 'services/storage/finance_detailed_sync.py',
@@ -64,6 +64,9 @@ expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
 if payload['rollout'] == 'cabinet-delete':
     expected = {'api/endpoints/sheets.py', 'services/wildberries/client.py'} if worker else {
         'handlers/sheet.py', 'keyboards/inline.py', 'services/backend_service.py'}
+if payload['rollout'] == 'cabinet-copy':
+    assert not worker, 'Cabinet copy rollout is bot-only'
+    expected = {'handlers/sheet.py'}
 backup, stage, stopped, installed = None, 'inspect', False, False
 
 def digest(data):
@@ -214,8 +217,8 @@ except Exception as exc:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", choices=TARGETS)
-    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete"), default="initial-history")
-    parser.add_argument("--release", help="Reviewed Git revision; required for cabinet-delete")
+    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete", "cabinet-copy"), default="initial-history")
+    parser.add_argument("--release", help="Reviewed Git revision; required for cabinet rollouts")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
     actions.add_argument("--start", action="store_true")
@@ -224,14 +227,18 @@ def main():
     args = parser.parse_args()
     if args.defer_start and (args.component != "bot" or not args.apply):
         parser.error("--defer-start requires bot --apply")
-    if args.rollout == "cabinet-delete" and not args.release:
-        parser.error("cabinet-delete requires an explicit --release")
+    if args.rollout != "initial-history" and not args.release:
+        parser.error("cabinet rollouts require an explicit --release")
+    if args.rollout == "cabinet-copy" and args.component != "bot":
+        parser.error("cabinet-copy is bot-only")
     repo = Path(__file__).resolve().parents[2]
     host, key, folder, files = TARGETS[args.component]
     base = RELEASE if args.rollout == "cabinet-delete" else BASE
     overrides = {} if args.rollout == "cabinet-delete" else BASE_OVERRIDES
     if args.rollout == "cabinet-delete":
         files = CABINET_FILES[args.component]
+    if args.rollout == "cabinet-copy":
+        base, overrides, files = "a009f33", {}, ("handlers/sheet.py",)
     bundle = {"component": args.component, "base": base, "base_overrides": overrides,
               "rollout": args.rollout,
               "release": subprocess.check_output(["git", "rev-parse", args.release or RELEASE], cwd=repo).decode().strip(),

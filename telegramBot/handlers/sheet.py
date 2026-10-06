@@ -131,8 +131,7 @@ async def cb_delete_cabinet(call: CallbackQuery, state: FSMContext):
         "Будут безвозвратно удалены его Google Таблица, ключ подключения, загруженные отчёты "
         "и ручные данные. Обновления этого кабинета остановятся.\n\n"
         "Другие кабинеты, профиль и подписка останутся без изменений. "
-        "Сначала скачайте таблицу, если нужна копия. После удаления этот магазин можно "
-        "добавить заново: будет создана новая таблица с новой первичной загрузкой.",
+        "Сначала скачайте таблицу, если нужна копия.",
         reply_markup=delete_cabinet_confirmation_kb(cabinet_id), parse_mode="HTML",
     )
 
@@ -162,7 +161,12 @@ async def cb_confirm_delete_cabinet(call: CallbackQuery, state: FSMContext):
         )
         return
     await state.clear()
-    await call.message.answer("Выбранный кабинет и его таблица удалены. Другие кабинеты не затронуты.")
+    await call.message.answer(
+        "Выбранный кабинет и его таблица удалены.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Главное меню", callback_data="back_to_main")],
+        ]),
+    )
     await _show_cabinets(call.message, call.from_user.id, state, call=call)
 
 

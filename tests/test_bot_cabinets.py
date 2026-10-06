@@ -151,6 +151,14 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Shop &lt;A&gt;", message)
         self.assertIn("безвозвратно", message)
         self.assertIn("Другие кабинеты", message)
+        self.assertEqual(
+            message,
+            "<b>Удалить кабинет «Shop &lt;A&gt;»?</b>\n\n"
+            "Будут безвозвратно удалены его Google Таблица, ключ подключения, загруженные отчёты "
+            "и ручные данные. Обновления этого кабинета остановятся.\n\n"
+            "Другие кабинеты, профиль и подписка останутся без изменений. "
+            "Сначала скачайте таблицу, если нужна копия.",
+        )
 
     async def test_delete_rejects_unconfirmed_or_different_cabinet(self):
         self.call.data = "cabinet_delete_confirm:22"
@@ -180,6 +188,24 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
         delete.assert_awaited_once_with(101, 22)
         delete_all.assert_not_awaited()
         self.assertIsNone(await self.state.get_state())
+        self.target.answer.assert_awaited_once()
+        self.assertEqual(self.target.answer.await_args.args[0], "Выбранный кабинет и его таблица удалены.")
+        buttons = self.target.answer.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons[0]), 1)
+        self.assertEqual(buttons[0][0].text, "Главное меню")
+        self.assertEqual(buttons[0][0].callback_data, "back_to_main")
+
+        from handlers import start
+        self.call.data = buttons[0][0].callback_data
+        self.target.edit_text.reset_mock()
+        await start.cb_back_to_main(self.call, self.state)
+        self.assertEqual(
+            self.target.edit_text.await_args.args[0],
+            start.FREE_WELCOME_TEXT if start.settings.is_free_mode else start.PAID_WELCOME_TEXT,
+        )
+        self.assertEqual(self.target.edit_text.await_args.kwargs["reply_markup"], main_menu_kb())
+        delete.assert_awaited_once_with(101, 22)
 
     async def test_failed_single_delete_stays_retryable_without_showing_success(self):
         self.call.data = "cabinet_delete_confirm:22"
