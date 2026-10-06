@@ -1,5 +1,59 @@
 # Worker service account
 
+## SKU planning and calendar rollout (2026-10-06)
+
+Release `3060876` deployed to worker `77.91.115.226` at 20:17 UTC. Only
+`services/sheets/rnp_sku_builder.py` and `scripts/build_planning_sheet.py` changed;
+preflight matched both source hashes against `779578d`. No environment,
+dependencies, schema, DB records, bots, web API, template or Apps Script changes.
+
+- Source backup: `/root/wbstatistic-releases/sku-planning-worker-3060876-20261006T201729Z`.
+- BrandMart backup: `/root/wbstatistic-releases/sku-planning-brandmart-20261006T201752Z`.
+- Revalidated cabinet 8 / client 11 and workbook
+  `1fYiBIYyfmBdV2CIpH4CxSm-srgQvS4-mD2RDk0zr2GM` before writing.
+- Changed only SKU `C13:DK13` and Planning `J5:AN6`. Selected article:
+  `Альгитин_1л`, nmId `412496871`. All 97 daily and 14 weekly plan values match
+  independent DB snapshot/manual-overlay calculations. SKU total is 536 units
+  for its existing July 1-October 5 period. July's 334 units match all daily
+  values in the existing Planning row 13. Periods/selectors were not changed.
+- Planning July 1, 2026 now displays `ср`, not October's `чт`. Every calendar
+  cell was read back and checked. SKU row 14 recalculates from existing formulas;
+  no other formulas or user-entered values were rewritten.
+- One Sheets write took 0.41 seconds; write plus verification 1.84 seconds.
+  Planning DB rows, snapshotted inputs and report cells outside the two target
+  ranges remained unchanged. No WB requests were initiated by the repair.
+
+SKU previously read only manual `planning_variant` rows, missing generated
+`planning_snapshot_variant` plans, and searched unrelated barcode/prefix keys.
+It now uses the same month snapshot + manual overlay and exact article key as
+Planning/cluster; explicit zero remains zero rather than an empty cell. Missing
+snapshots use the existing shared creation mechanism during normal rebuilds.
+The repair refuses missing snapshots so its DB access stays read-only.
+
+Planning's refresh path previously never rewrote the day/weekday headers.
+Initial creation and refresh now use one calendar generator, including empty
+product lists, structural refreshes, short months and leap years. This rollout
+does not add an immediate SKU refresh after each planning edit: updated values
+appear on the next SKU refresh. No bound Apps Script change is required here;
+the earlier external-marketing script update below remains a separate item.
+
+Guarded source rollout: `deploy_initial_history.py worker --rollout sku-planning
+--release 3060876` (inspect), then `--apply`. One-shot source command, not safe
+to repeat after later source changes. `repair_brandmart_sku_planning.py` runs from
+the worker directory using its Python, inspecting by default; `--apply` takes
+a private backup, rejects active sync jobs/concurrent edits and writes only
+the two allowlisted ranges.
+
+Verification: 481 backend tests passed, 3 skipped; compilation/diff checks passed.
+Worker health is OK; no new ERROR/CRITICAL/traceback during observation.
+Environment hash and unrelated service PIDs stayed unchanged.
+
+Rollback: stop only the worker, restore the two manifest-listed source files
+with their recorded ownership/modes, restart and health-check. Do not restore
+DB/env/quota state. For workbook rollback, review `before.json` and restore only
+its `targets` with `USER_ENTERED`, after checking for later user edits; never
+replay entire report/input snapshots over concurrent changes.
+
 ## RNP summaries rollout (2026-10-06)
 
 Release `422e0cd` deployed to worker `77.91.115.226` at 19:49 UTC. Only
