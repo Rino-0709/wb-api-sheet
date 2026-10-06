@@ -42,9 +42,9 @@ class FakeSheets:
         return FakeRequest()
 
     def batch_get(self, **kwargs):
-        labels = [[TEMPLATE_ANCHORS.get(row, "")] for row in range(6, 138)]
+        labels = [[TEMPLATE_ANCHORS.get(row, "")] for row in range(6, 142)]
         return FakeRequest({"valueRanges": [
-            {"values": labels if item.endswith("!A6:A137") else []} for item in kwargs["ranges"]
+            {"values": labels if item.endswith("!A6:A614") else []} for item in kwargs["ranges"]
         ]})
 
     def update_values(self, **kwargs):
@@ -89,7 +89,7 @@ def test_real_90_day_matrix_stays_bounded_and_unchanged(monkeypatch, no_external
     ))
     matrix_data, matrix_batches = plans[0]
     # Removed detail rows are no longer generated or sent to Google.
-    assert sum(len(row) for item in matrix_data for row in item["values"]) == 13_596
+    assert sum(len(row) for item in matrix_data for row in item["values"]) == 14_008
     assert len(matrix_batches) < 24
     for original, batches in plans:
         assert [cell for item in original for row in item["values"] for cell in row] == [

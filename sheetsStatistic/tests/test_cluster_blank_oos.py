@@ -34,11 +34,11 @@ def test_oos_row_is_blank_without_shifting_layout_and_is_cleared():
         assert key not in scope["detail_ranges"]
     assert "cpo" not in scope["detail_ranges"]
     assert "cps" not in scope["detail_ranges"]
-    assert scope["total_rows"] == 137
+    assert scope["total_rows"] == 141
     scope["row_by_key"] = {entry["key"]: row for row, entry in enumerate(scope["entries"], 6)}
     cleanup = next(n for n in builder.body if isinstance(n, ast.Assign)
                    and isinstance(n.targets[0], ast.Name)
                    and n.targets[0].id == "removed_cluster_rows")
     exec(compile(ast.Module(body=[cleanup], type_ignores=[]), str(path), "exec"), scope)
-    assert scope["removed_cluster_rows"] == [108, 112, 113]
+    assert scope["removed_cluster_rows"] == [108]
     assert "days_to_oos" not in source

@@ -15,8 +15,9 @@ from services.storage.rnp_cluster_metrics import ClusterDayMetrics, ClusterMembe
 
 
 DELETED_ROWS = [(8, 37), (71, 100), (134, 163), (165, 194), (197, 226),
-                (255, 284), (286, 315), (318, 338), (347, 408), (411, 472),
-                (475, 536), (553, 582), (585, 614)]
+                (255, 284), (286, 315), (318, 338), (343, 344), (348, 377),
+                (379, 408), (412, 441), (443, 472), (476, 505), (507, 536),
+                (553, 582), (585, 614)]
 LEGACY_SUMMARIES = {
     6: "orders_qty", 7: "artificial_qty", 38: "organic_qty", 69: "orders_rub",
     70: "artificial_rub", 101: "organic_rub", 132: "plan_section", 133: "plan_qty",
@@ -29,7 +30,10 @@ LEGACY_SUMMARIES = {
     249: "cpo", 250: "cps", 251: "blank_before_buyouts_1", 252: "blank_before_buyouts_2",
     253: "buyout_pct", 254: "buyouts_qty", 285: "buyouts_rub", 316: "fbs_stock",
     317: "wb_stock", 339: "blank_oos", 340: "moving_total", 341: "moving_to_customer",
-    342: "moving_from_customer", 343: "capitalization", 344: "frozen_money",
+    342: "moving_from_customer",
+    347: "frozen_cost_stock", 378: "frozen_cost_transit",
+    411: "frozen_revenue_stock", 442: "frozen_revenue_transit",
+    475: "frozen_profit_stock", 506: "frozen_profit_transit",
     345: "blank_before_frozen_cost", 346: "frozen_cost", 409: "blank_before_frozen_revenue",
     410: "frozen_revenue", 473: "blank_before_frozen_profit", 474: "frozen_profit",
     537: "blank_before_external_marketing", 538: "external_marketing", 539: "blank_1",
@@ -42,7 +46,7 @@ LEGACY_SUMMARIES = {
 
 def test_every_retained_row_matches_exact_user_deletions():
     removed = {row for start, end in DELETED_ROWS for row in range(start, end + 1)}
-    assert len(removed) == 477
+    assert len(removed) == 473
     expected = dict(LEGACY_SUMMARIES)
     for key, start in [("organic_qty", 39), ("organic_rub", 102)]:
         expected.update({start + index - 1: f"{key}__detail_{index}" for index in range(1, 31)})
@@ -51,7 +55,7 @@ def test_every_retained_row_matches_exact_user_deletions():
     for old_row, key in expected.items():
         new_row = old_row - sum(row < old_row for row in removed)
         assert scope["entries"][new_row - 6]["key"] == key
-    assert scope["total_rows"] == 137
+    assert scope["total_rows"] == 141
 
 
 def days_header(start, end):
@@ -89,14 +93,14 @@ class CompactSheets(FakeSheets):
         return result + [row]
 
     def batch_get(self, **kwargs):
-        labels = [[TEMPLATE_ANCHORS.get(row, "")] for row in range(6, 138)]
+        labels = [[TEMPLATE_ANCHORS.get(row, "")] for row in range(6, 142)]
         data = [[[self.group]], [row[1:] for row in self.products()], [self.header],
                 self.products(), [] if self.old_template else labels, [self.date_header]]
         return FakeRequest({"valueRanges": [{"values": values} for values in data]})
 
     def get(self, **kwargs):
         return FakeRequest({"sheets": [{"properties": {
-            "sheetId": 42, "gridProperties": {"rowCount": 137, "columnCount": self.columns},
+            "sheetId": 42, "gridProperties": {"rowCount": 141, "columnCount": self.columns},
         }}]})
 
     def batchUpdate(self, **kwargs):
@@ -179,16 +183,17 @@ def test_fast_totals_survive_removing_their_detail_rows(no_external_io, data_sou
     build(no_external_io, service, fast=True)
     expected = {6: 20, 7: 2, 8: 18, 39: 2000, 40: 200, 41: 1800,
                 73: 6, 74: 480, 76: 40, 90: 20, 103: 40, 104: 8, 105: 640,
-                106: 4, 107: 10, 110: 2, 111: 2, 115: 90, 117: 1800,
-                128: 10, 129: 10, 130: 2, 131: 12, 132: 6, 133: 0, 134: 6,
-                135: 570, 137: 526}
+                106: 4, 107: 10, 110: 2, 111: 2, 113: 90, 114: 70, 115: 20,
+                117: 1800, 118: 1400, 119: 400, 122: 1330, 123: 380,
+                132: 10, 133: 10, 134: 2, 135: 12, 136: 6, 137: 0, 138: 6,
+                139: 570, 141: 526}
     for row, value in expected.items():
         assert service.cells[row, 5] == pytest.approx(value), row
-    assert service.cells[119, 5] == '=IF($A$1="";"";IF(OR(E117="-";E115="-");"-";N(E117)-N(E115)))'
-    assert service.cells[136, 5] == '=IF($A$1="";"";IF(AND(ISNUMBER(E137);ISNUMBER(E104);E104>0);E137/E104;"-"))'
+    assert service.cells[121, 5] == '=IF($A$1="";"";IF(OR(E117="-";E113="-");"-";N(E117)-N(E113)))'
+    assert service.cells[140, 5] == '=IF($A$1="";"";IF(AND(ISNUMBER(E141);ISNUMBER(E104);E104>0);E141/E104;"-"))'
     assert service.cells[9, 1] == "vendor1" and service.cells[42, 1] == "vendor1"
     assert service.cells[10, 1] == "vendor2" and service.cells[43, 1] == "vendor2"
-    assert service.cells[108, 5] == service.cells[112, 5] == service.cells[113, 5] == ""
+    assert service.cells[108, 5] == ""
 
 
 def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_external_io, data_sources):
@@ -200,12 +205,12 @@ def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_ext
     assert "Внешняя реклама и самовыкупы" in service.cells[42, 5]
     assert "E71" not in service.cells[42, 5]  # Former artificial_rub detail row.
     assert service.cells[104, 5] == 120 and service.cells[105, 5] == 9600
-    assert service.cells[115, 5] == 90 and service.cells[117, 5] == 27000
+    assert service.cells[113, 5] == 90 and service.cells[117, 5] == 27000
     for (_, _), value in service.cells.items():
         if isinstance(value, str) and value.startswith("="):
             assert "#REF!" not in value
             assert len(value) < 50_000
-    assert all(row <= 137 for row, _ in service.cells)
+    assert all(row <= 141 for row, _ in service.cells)
 
 
 def test_switch_and_deselect_clear_old_details_without_rebuilding_layout(no_external_io, data_sources):
@@ -215,11 +220,11 @@ def test_switch_and_deselect_clear_old_details_without_rebuilding_layout(no_exte
     build(no_external_io, service, fast=True)
     assert service.cells[9, 1] == service.cells[42, 1] == "other"
     assert service.cells[10, 1] == service.cells[43, 1] == ""
-    assert service.cells[104, 5] == 4 and service.cells[115, 5] == 45
+    assert service.cells[104, 5] == 4 and service.cells[113, 5] == 45
     service.group = ""
     build(no_external_io, service, fast=True)
     assert not service.structure_writes
-    for row in [6, 7, 8, 9, 38, 39, 40, 41, 42, 71, 73, 74, 90, 104, 105, 115, 117, 135, 137]:
+    for row in [6, 7, 8, 9, 38, 39, 40, 41, 42, 71, 73, 74, 90, 104, 105, 113, 114, 115, 117, 118, 119, 122, 123, 139, 141]:
         assert service.cells[row, 5] == "", row
 
 
@@ -231,15 +236,15 @@ def test_expansion_and_period_shift_keep_formulas_inside_compact_layout(no_exter
     assert service.columns == 107  # E:DC, including weekly columns.
     assert service.header == days_header(date(2026, 7, 8), date(2026, 10, 5))
     assert service.date_header[0] == "08.07.2026" and service.date_header[-1] == "05.10.2026"
-    assert service.cells[119, 107].startswith('=IF($A$1="";"";IF(OR(DC117')
-    assert "DC137" in service.cells[136, 107]
-    assert "DC$5" in service.cells[136, 4]
-    assert "DC136" in service.cells[136, 2]
+    assert service.cells[121, 107].startswith('=IF($A$1="";"";IF(OR(DC117')
+    assert "DC141" in service.cells[140, 107]
+    assert "DC$5" in service.cells[140, 4]
+    assert "DC140" in service.cells[140, 2]
     assert "СУММ(E73:I73)" in service.cells[73, 10]  # Sunday weekly total.
-    assert all(row <= 137 for row, _ in service.cells)
+    assert all(row <= 141 for row, _ in service.cells)
     for request in service.structure_writes:
         cell_range = request.get("repeatCell", {}).get("range", {})
-        assert cell_range.get("endRowIndex", 0) <= 137
+        assert cell_range.get("endRowIndex", 0) <= 141
         assert "deleteDimension" not in request and "insertDimension" not in request
     assert all(json_payload_bytes(body) <= 1_800_000 for body in service.writes)
     # Same width, but a different weekday/week layout must replace former week cells.
@@ -249,16 +254,16 @@ def test_expansion_and_period_shift_keep_formulas_inside_compact_layout(no_exter
     build(no_external_io, service, fast=True, start=date(2026, 7, 9), end=date(2026, 7, 10))
     assert any(req.get("updateCells", {}).get("range", {}).get("startColumnIndex") == 6
                for req in service.structure_writes)
-    assert "F$5" in service.cells[136, 4]
+    assert "F$5" in service.cells[140, 4]
     # A whole-week date shift has identical weekday headers and column count.
     build(no_external_io, service, fast=True, start=date(2026, 7, 16), end=date(2026, 7, 17))
     assert service.date_header == ["16.07.2026", "17.07.2026"]
     assert service.cells[73, 5] == 0
 
 
-def test_old_template_is_rejected_before_any_writes(no_external_io, data_sources):
+def test_unknown_template_is_rejected_before_any_writes(no_external_io, data_sources):
     service = CompactSheets()
     service.old_template = True
-    with pytest.raises(ValueError, match="137-row layout"):
+    with pytest.raises(ValueError, match="141-row layout"):
         build(no_external_io, service, fast=True)
     assert service.writes == [] and service.structure_writes == []

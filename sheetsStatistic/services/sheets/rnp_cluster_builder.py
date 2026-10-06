@@ -18,7 +18,7 @@ from services.storage.finance_db import FinanceDbService
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
-from services.sheets.cluster_label_layout import validate_label_layout, validate_sheet_labels
+from services.sheets.cluster_label_layout import validate_label_layout, validate_sheet_labels, is_legacy_layout
 from services.sheets.number_formats import metric_format_requests
 from services.sheets.value_batches import (
     MAX_VALUE_PAYLOAD_BYTES, build_value_batches, json_payload_bytes,
@@ -293,7 +293,7 @@ async def create_rnp_cluster_sheet(
 
     add_row("spp_pct", "% СПП")
 
-    add_row("avg_price_after", "Средяняя цена после СПП")
+    add_row("avg_price_after", "Средняя цена после СПП")
 
     add_row("blank_before_rating", "", row_type="blank")
 
@@ -362,21 +362,23 @@ async def create_rnp_cluster_sheet(
 
     add_row("moving_from_customer", "В пути от покупателя")
 
-    add_row("capitalization", "Капитализация остаков")
-
-    add_row("frozen_money", "Денег заморожено в товаре")
-
     add_row("blank_before_frozen_cost", "", row_type="blank")
 
     add_row("frozen_cost", "Заморожено в себестоимости")
+    add_row("frozen_cost_stock", "Деньги в товаре на складах")
+    add_row("frozen_cost_transit", "Деньги в товаре катаются")
 
     add_row("blank_before_frozen_revenue", "", row_type="blank")
 
     add_row("frozen_revenue", "Заморожено в выручке")
+    add_row("frozen_revenue_stock", "Деньги в товаре на складах")
+    add_row("frozen_revenue_transit", "Деньги в товаре катаются")
 
     add_row("blank_before_frozen_profit", "", row_type="blank")
 
     add_row("frozen_profit", "Заморожено в прибыли")
+    add_row("frozen_profit_stock", "Деньги в товаре на складах")
+    add_row("frozen_profit_transit", "Деньги в товаре катаются")
 
     add_row("blank_before_external_marketing", "", row_type="blank")
 
@@ -392,7 +394,7 @@ async def create_rnp_cluster_sheet(
 
     add_row("should_spend", "Должны потратить на маркетинг")
 
-    add_row("marketing_diff", "Разница (если -, то вышли из финмодели по маркетингу)")
+    add_row("marketing_diff", "Разница плана на маркетинг и факта")
 
     add_row("cost_sum", "Себестоимость товара в сумме")
 
@@ -408,13 +410,13 @@ async def create_rnp_cluster_sheet(
 
     add_row("logistics_total", "Итоговая логистика")
 
-    add_row("roi_day", "ROI за день")
+    add_row("roi_day", "ROI % за день")
 
     add_row("avg_profit_per_sale", "Средняя по склейке ЧП с 1 продажи")
 
     add_row("profit_day", "ЧП за день по склейке")
 
-    CLUSTER_TARGET_ROW_COUNT = 137
+    CLUSTER_TARGET_ROW_COUNT = 141
 
     total_rows = DATA_START_ROW + len(entries) - 1
 
@@ -440,7 +442,7 @@ async def create_rnp_cluster_sheet(
         "'Мои товары'!B4:P",
         "'РНП по склейке'!E5:ZZ5",
         "'Мои товары'!A4:P",
-        "'РНП по склейке'!A6:A137",
+        "'РНП по склейке'!A6:A614",
         "'РНП по склейке'!E4:ZZ4",
     ]
 
@@ -462,6 +464,14 @@ async def create_rnp_cluster_sheet(
     )
     cost_rows = ((value_ranges[3] or {}).get("values", []) if len(value_ranges) > 3 else [])
     template_labels = ((value_ranges[4] or {}).get("values", []) if len(value_ranges) > 4 else [])
+    if is_legacy_layout(template_labels, DATA_START_ROW):
+        # Keep existing clients on their original layout until explicitly migrated.
+        from services.sheets.rnp_cluster_legacy import create_rnp_cluster_sheet as create_legacy
+        if previous_formula_signature is not None:
+            cluster_formula_cache.remember(sid, previous_formula_signature)
+        await create_legacy(self, sid, sheet_id, date_from, date_to,
+                            fast_values_only=fast_values_only, skip_formatting=skip_formatting)
+        return
     validate_sheet_labels(template_labels, DATA_START_ROW)
     existing_date_values = (
         ((value_ranges[5] or {}).get("values", []) or [[]])[0]
@@ -1173,8 +1183,6 @@ async def create_rnp_cluster_sheet(
                     formula = f'=IF(AND(ISNUMBER({col}{row_by_key["avg_price_before"]});ISNUMBER({col}{row_by_key["avg_price_after"]});{col}{row_by_key["avg_price_before"]}>0);({col}{row_by_key["avg_price_before"]}-{col}{row_by_key["avg_price_after"]})/{col}{row_by_key["avg_price_before"]}*100;"-")'
                 elif key == "moving_total":
                     formula = f'=N({col}{row_by_key["moving_to_customer"]})+N({col}{row_by_key["moving_from_customer"]})'
-                elif key == "frozen_money":
-                    formula = f'={col}{row_by_key["frozen_revenue"]}'
                 elif key == "frozen_profit":
                     formula = f'=IF(OR({col}{row_by_key["frozen_revenue"]}="-";{col}{row_by_key["frozen_cost"]}="-");"-";N({col}{row_by_key["frozen_revenue"]})-N({col}{row_by_key["frozen_cost"]}))'
                 elif key == "external_marketing":
@@ -1397,7 +1405,7 @@ async def create_rnp_cluster_sheet(
         for row_num in sorted(section_rows)
     ]
     removed_cluster_rows = sorted(row_by_key[key] for key in (
-        "blank_oos", "capitalization", "frozen_money",
+        "blank_oos",
     ))
     removed_cluster_row_clear_data: list[dict[str, Any]] = []
     if removed_cluster_rows:
@@ -1453,9 +1461,14 @@ async def create_rnp_cluster_sheet(
         "buyouts_qty",
         "buyouts_rub",
         "wb_stock",
-        "capitalization",
         "frozen_cost",
+        "frozen_cost_stock",
+        "frozen_cost_transit",
         "frozen_revenue",
+        "frozen_revenue_stock",
+        "frozen_revenue_transit",
+        "frozen_profit_stock",
+        "frozen_profit_transit",
         "roi_day",
         "profit_day",
     )
@@ -2064,7 +2077,12 @@ async def create_rnp_cluster_sheet(
             "carts_qty": carts_values,
             "buyouts_qty": buyouts_qty_values,
             "buyouts_rub": buyouts_rub_values,
-            "capitalization": frozen_revenue_stock_values,
+            "frozen_cost_stock": frozen_cost_stock_values,
+            "frozen_cost_transit": frozen_cost_transit_values,
+            "frozen_revenue_stock": frozen_revenue_stock_values,
+            "frozen_revenue_transit": frozen_revenue_transit_values,
+            "frozen_profit_stock": frozen_profit_stock_values,
+            "frozen_profit_transit": frozen_profit_transit_values,
             "frozen_cost": frozen_cost_stock_values + frozen_cost_transit_values,
             "frozen_revenue": frozen_revenue_stock_values + frozen_revenue_transit_values,
             "profit_day": profit_day_values,
@@ -2443,12 +2461,11 @@ async def create_rnp_cluster_sheet(
     c_suppressed_rows = {row_by_key[key] for key in (
         "wb_stock", "moving_total", "moving_to_customer", "moving_from_customer",
         "frozen_cost", "frozen_revenue", "frozen_profit",
+        "frozen_cost_stock", "frozen_cost_transit", "frozen_revenue_stock",
+        "frozen_revenue_transit", "frozen_profit_stock", "frozen_profit_transit",
     )}
 
-    d_average_only_rows = {
-        row_by_key["capitalization"],
-        row_by_key["frozen_money"],
-    }
+    d_average_only_rows = set()
 
     no_summary_rows = section_rows | {
 
