@@ -54,6 +54,7 @@ from database.models import (
     UpdateLog,
     UpdateStatus,
     UserSheet,
+    WBRequestPage,
     SupplierOrderRaw,
     SupplierSaleRaw,
     WarehouseSnapshot,
@@ -314,6 +315,15 @@ class DeleteAccountResponse(BaseModel):
     deleted: bool
     spreadsheet_deleted: bool
     message: str
+
+
+class DeleteCabinetRequest(BaseModel):
+    user_id: int = Field(gt=0)
+    cabinet_id: int = Field(gt=0)
+
+
+class DeleteCabinetResponse(DeleteAccountResponse):
+    cabinet_id: int
 
 
 class RefreshRnpSkuRequest(BaseModel):
@@ -1058,10 +1068,30 @@ async def delete_account(body: DeleteAccountRequest) -> DeleteAccountResponse:
     )
 
 
+@router.post(
+    "/delete-cabinet",
+    response_model=DeleteCabinetResponse,
+    dependencies=[Depends(verify_api_key)],
+    summary="Delete only the selected owner's cabinet, workbook and analytics",
+)
+async def delete_cabinet(body: DeleteCabinetRequest) -> DeleteCabinetResponse:
+    async with get_session() as guard:
+        await _lock_owner(guard, body.user_id)
+        cabinet = await _owned_cabinet(guard, body.user_id, body.cabinet_id)
+        had_spreadsheet = bool(cabinet.spreadsheet_id)
+        # Check ownership before pausing or canceling any task.
+        async with pause_client_tasks(body.cabinet_id):
+            await _delete_cabinet(body.cabinet_id, body.user_id)
+    return DeleteCabinetResponse(
+        cabinet_id=body.cabinet_id, deleted=True, spreadsheet_deleted=had_spreadsheet,
+        message="Selected cabinet and its data were deleted; other cabinets were preserved",
+    )
+
+
 async def _delete_cabinet(cabinet_id: int, telegram_id: int) -> None:
-    remove_user_job(cabinet_id)
     async with get_session() as session:
         cabinet = await _owned_cabinet(session, telegram_id, cabinet_id)
+        remove_user_job(cabinet_id)
         cabinet.is_active = False
         cabinet.wb_api_key_encrypted = None
         client_id = cabinet.client_id
@@ -1085,6 +1115,13 @@ async def _delete_cabinet(cabinet_id: int, telegram_id: int) -> None:
         await session.execute(delete(UpdateLog).where(UpdateLog.user_sheet_id == cabinet_id))
         await session.execute(delete(UserSheet).where(UserSheet.id == cabinet_id))
         if client_id:
+            checkpoints = await session.scalars(select(ClientSyncProgress.checkpoint_json).where(
+                ClientSyncProgress.client_id == client_id))
+            scopes = {item.get("request_scope") for item in checkpoints
+                      if isinstance(item, dict) and isinstance(item.get("request_scope"), str)
+                      and item["request_scope"]}
+            if scopes:
+                await session.execute(delete(WBRequestPage).where(WBRequestPage.scope.in_(scopes)))
             client = await session.get(ClientAccount, client_id)
             if client is not None:
                 await session.delete(client)

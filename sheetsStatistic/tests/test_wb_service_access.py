@@ -169,12 +169,11 @@ def test_unknown_endpoint_blocked_before_http(client):
     client._session.request.assert_not_called()
 
 
-def test_null_ad_stats_stay_pending_not_saved_as_empty(client):
+def test_null_ad_stats_complete_only_this_request(client):
     client._session.request.return_value = Response(data=None)
-    with pytest.raises(WBRetryLaterError):
-        asyncio.run(client.get("/adv/v3/fullstats"))
-    budget.save_page.assert_not_called()
-    budget.mark_uncertain_page.assert_awaited_once()
+    assert asyncio.run(client.get("/adv/v3/fullstats")) == []
+    assert budget.save_page.await_args.args[1] == []
+    budget.mark_uncertain_page.assert_not_awaited()
 
 
 def test_warehouse_ids_share_stock_bucket(service):

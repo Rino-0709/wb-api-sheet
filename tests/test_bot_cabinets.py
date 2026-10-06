@@ -126,6 +126,92 @@ class CabinetMenuTests(unittest.IsolatedAsyncioTestCase):
             await sheet.cb_cabinet(self.call, self.state)
         self.assertNotIn("https://", str(self.target.answer.await_args))
 
+    async def test_delete_button_available_for_ready_and_pending_cabinet(self):
+        from services.backend_service import SheetStatusResult
+        for ready in (False, True):
+            self.call.data = "cabinet:22"
+            status = SheetStatusResult(success=True, cabinet_id=22, cabinet_name="Shop",
+                                      share_ready=ready, sheet_url="https://docs.google.com/test")
+            with patch.object(sheet._backend, "get_sheet_status", AsyncMock(return_value=status)):
+                await sheet.cb_cabinet(self.call, self.state)
+            markup = self.target.answer.await_args.kwargs["reply_markup"]
+            self.assertIn("cabinet_delete:22", [button.callback_data for row in markup.inline_keyboard for button in row])
+
+    async def test_single_deletion_confirmation_escapes_name_and_does_not_delete(self):
+        self.call.data = "cabinet_delete:22"
+        status = SimpleNamespace(success=True, cabinet_name="Shop <A>")
+        with patch.object(sheet._backend, "get_sheet_status", AsyncMock(return_value=status)) as get, \
+             patch.object(sheet._backend, "delete_cabinet", AsyncMock()) as delete:
+            await sheet.cb_delete_cabinet(self.call, self.state)
+        get.assert_awaited_once_with(101, 22)
+        delete.assert_not_awaited()
+        self.assertEqual(await self.state.get_state(), sheet.CabinetDeletionStates.confirming.state)
+        self.assertEqual((await self.state.get_data())["delete_cabinet_id"], 22)
+        message = self.target.edit_text.await_args.args[0]
+        self.assertIn("Shop &lt;A&gt;", message)
+        self.assertIn("безвозвратно", message)
+        self.assertIn("Другие кабинеты", message)
+
+    async def test_delete_rejects_unconfirmed_or_different_cabinet(self):
+        self.call.data = "cabinet_delete_confirm:22"
+        with patch.object(sheet._backend, "delete_cabinet", AsyncMock()) as delete:
+            await sheet.cb_confirm_delete_cabinet(self.call, self.state)
+            await self.state.set_state(sheet.CabinetDeletionStates.confirming)
+            await self.state.update_data(delete_cabinet_id=23)
+            await sheet.cb_confirm_delete_cabinet(self.call, self.state)
+            delete.assert_not_awaited()
+
+    async def test_delete_unavailable_cabinet_does_not_open_confirmation(self):
+        self.call.data = "cabinet_delete:22"
+        with patch.object(sheet._backend, "get_sheet_status", AsyncMock(return_value=SimpleNamespace(success=False))):
+            await sheet.cb_delete_cabinet(self.call, self.state)
+        self.assertIsNone(await self.state.get_state())
+        self.assertEqual(await self.state.get_data(), {})
+
+    async def test_delete_success_calls_scoped_endpoint_and_cannot_repeat(self):
+        self.call.data = "cabinet_delete_confirm:22"
+        await self.state.set_state(sheet.CabinetDeletionStates.confirming)
+        await self.state.update_data(delete_cabinet_id=22)
+        with patch.object(sheet._backend, "delete_cabinet", AsyncMock(return_value=SimpleNamespace(success=True, deleted=True))) as delete, \
+             patch.object(sheet._backend, "delete_account", AsyncMock()) as delete_all, \
+             patch.object(sheet._backend, "list_cabinets", AsyncMock(return_value=[])):
+            await sheet.cb_confirm_delete_cabinet(self.call, self.state)
+            await sheet.cb_confirm_delete_cabinet(self.call, self.state)
+        delete.assert_awaited_once_with(101, 22)
+        delete_all.assert_not_awaited()
+        self.assertIsNone(await self.state.get_state())
+
+    async def test_failed_single_delete_stays_retryable_without_showing_success(self):
+        self.call.data = "cabinet_delete_confirm:22"
+        await self.state.set_state(sheet.CabinetDeletionStates.confirming)
+        await self.state.update_data(delete_cabinet_id=22)
+        with patch.object(sheet._backend, "delete_cabinet", AsyncMock(return_value=SimpleNamespace(success=False, error="private"))):
+            await sheet.cb_confirm_delete_cabinet(self.call, self.state)
+        self.assertEqual(await self.state.get_state(), sheet.CabinetDeletionStates.confirming.state)
+        message = self.target.edit_text.await_args.args[0]
+        self.assertIn("не подтверждено", message)
+        self.assertNotIn("private", message)
+        self.target.answer.assert_not_awaited()
+
+    async def test_single_delete_backend_client_requires_matching_confirmation(self):
+        from services.backend_service import BackendService
+        from unittest.mock import MagicMock
+        for status, payload, success in [(200, {"deleted": True, "cabinet_id": 22}, True),
+                                         (200, {"deleted": True, "cabinet_id": 23}, False),
+                                         (200, {}, False), (404, {}, False), (502, {}, False)]:
+            with self.subTest(status=status, payload=payload):
+                response = SimpleNamespace(status=status, json=AsyncMock(return_value=payload))
+                request = MagicMock()
+                request.__aenter__ = AsyncMock(return_value=response)
+                request.__aexit__ = AsyncMock(return_value=False)
+                backend = BackendService()
+                backend._session = SimpleNamespace(post=MagicMock(return_value=request))
+                result = await backend.delete_cabinet(101, 22)
+                self.assertEqual(result.success, success)
+                args = backend._session.post.call_args
+                self.assertTrue(args.args[0].endswith('/api/v1/sheets/delete-cabinet'))
+                self.assertEqual(args.kwargs['json'], {'user_id': 101, 'cabinet_id': 22})
+
 
     async def test_duplicate_seller_shows_safe_message_and_clears_state(self):
         from services.backend_service import SheetCreationResult

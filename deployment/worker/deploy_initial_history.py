@@ -1,4 +1,4 @@
-"""Guarded source-only rollout of 90-day onboarding. No secrets or DB mutations.
+"""Guarded source-only worker/bot rollouts. No secrets or direct DB mutations.
 
 Inspect both components first. Apply bot with --defer-start, apply worker, then
 start bot with --start. Other services, environments and dependencies stay intact.
@@ -18,6 +18,10 @@ BASE_OVERRIDES = {
     "sheetsStatistic/services/wildberries/seller_info.py": "5b951e32000d",
     "telegramBot/handlers/key_input.py": "5b951e32000d",
     "telegramBot/services/backend_service.py": "5b951e32000d",
+}
+CABINET_FILES = {
+    "worker": ("api/endpoints/sheets.py", "services/wildberries/client.py"),
+    "bot": ("handlers/sheet.py", "keyboards/inline.py", "services/backend_service.py"),
 }
 TARGETS = {
     "worker": ("77.91.115.226", "wb_rnp_prod_2026", "sheetsStatistic", (
@@ -49,6 +53,7 @@ unit = 'wb-sheets-worker.service' if worker else 'wb-client-bot.service'
 user = 'wbstatistic' if worker else 'wbclient'
 others = ['primeseller-web-api.service', 'postgresql@16-main.service'] if worker else [
     'wb-admin-bot.service', 'primeseller-web-client-bot.service', 'wb-worker-tunnel.service']
+assert payload['rollout'] in {'initial-history', 'cabinet-delete'}, 'Unknown rollout'
 expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/initial_load.py', 'services/scheduler.py', 'services/sheets/master_builder.py',
     'services/storage/finance_db.py', 'services/storage/finance_detailed_sync.py',
@@ -56,6 +61,9 @@ expected = {'api/endpoints/sheets.py', 'services/backfill_coordinator.py',
     'services/wildberries/seller_info.py'
 } if worker else {'handlers/key_input.py', 'handlers/sheet.py', 'handlers/start.py',
                   'services/delayed_notifications.py', 'services/backend_service.py'}
+if payload['rollout'] == 'cabinet-delete':
+    expected = {'api/endpoints/sheets.py', 'services/wildberries/client.py'} if worker else {
+        'handlers/sheet.py', 'keyboards/inline.py', 'services/backend_service.py'}
 backup, stage, stopped, installed = None, 'inspect', False, False
 
 def digest(data):
@@ -123,7 +131,7 @@ try:
             check=True, capture_output=True, text=True)
         assert '0' in check.stdout.splitlines(), 'Wait for primary jobs'
     stage = 'backup'
-    backup = Path('/root/wbstatistic-releases') / ('initial-history-' + component + '-' +
+    backup = Path('/root/wbstatistic-releases') / (payload['rollout'] + '-' + component + '-' +
         payload['release'][:7] + '-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
     backup.mkdir(parents=True, mode=0o700, exist_ok=False)
     os.chmod(backup, 0o700)
@@ -206,6 +214,8 @@ except Exception as exc:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("component", choices=TARGETS)
+    parser.add_argument("--rollout", choices=("initial-history", "cabinet-delete"), default="initial-history")
+    parser.add_argument("--release", help="Reviewed Git revision; required for cabinet-delete")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--apply", action="store_true")
     actions.add_argument("--start", action="store_true")
@@ -214,16 +224,23 @@ def main():
     args = parser.parse_args()
     if args.defer_start and (args.component != "bot" or not args.apply):
         parser.error("--defer-start requires bot --apply")
+    if args.rollout == "cabinet-delete" and not args.release:
+        parser.error("cabinet-delete requires an explicit --release")
     repo = Path(__file__).resolve().parents[2]
     host, key, folder, files = TARGETS[args.component]
-    bundle = {"component": args.component, "base": BASE, "base_overrides": BASE_OVERRIDES,
-              "release": subprocess.check_output(["git", "rev-parse", RELEASE], cwd=repo).decode().strip(),
+    base = RELEASE if args.rollout == "cabinet-delete" else BASE
+    overrides = {} if args.rollout == "cabinet-delete" else BASE_OVERRIDES
+    if args.rollout == "cabinet-delete":
+        files = CABINET_FILES[args.component]
+    bundle = {"component": args.component, "base": base, "base_overrides": overrides,
+              "rollout": args.rollout,
+              "release": subprocess.check_output(["git", "rev-parse", args.release or RELEASE], cwd=repo).decode().strip(),
               "action": "apply" if args.apply else "start" if args.start else "inventory" if args.inventory else "inspect",
               "defer_start": args.defer_start, "files": {}}
     for name in files:
         path = folder + "/" + name
-        before = subprocess.run(["git", "show", BASE_OVERRIDES.get(path, BASE) + ":" + path], cwd=repo, capture_output=True)
-        after = subprocess.check_output(["git", "show", RELEASE + ":" + path], cwd=repo)
+        before = subprocess.run(["git", "show", overrides.get(path, base) + ":" + path], cwd=repo, capture_output=True)
+        after = subprocess.check_output(["git", "show", bundle["release"] + ":" + path], cwd=repo)
         bundle["files"][name] = {
             "before": hashlib.sha256(before.stdout.replace(b"\r\n", b"\n")).hexdigest() if before.returncode == 0 else None,
             "after": hashlib.sha256(after.replace(b"\r\n", b"\n")).hexdigest(),

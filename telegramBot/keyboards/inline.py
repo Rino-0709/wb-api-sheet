@@ -84,6 +84,8 @@ def sheet_kb(sheet_url: str, *, allow_change_key: bool = True, cabinet_id: int |
         builder.row(
             InlineKeyboardButton(text="🔑 Сменить API-ключ", callback_data=f"cabinet_key:{cabinet_id}" if cabinet_id else "change_wb_key"),
         )
+    if cabinet_id:
+        builder.row(InlineKeyboardButton(text="Удалить этот кабинет", callback_data=f"cabinet_delete:{cabinet_id}"))
     builder.row(
         InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
     )
@@ -121,6 +123,13 @@ def back_to_main_kb() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="◀️ Назад", callback_data="back_to_main"),
     )
     return builder.as_markup()
+
+
+def delete_cabinet_confirmation_kb(cabinet_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Да, удалить этот кабинет", callback_data=f"cabinet_delete_confirm:{cabinet_id}")],
+        [InlineKeyboardButton(text="Отмена", callback_data=f"cabinet:{cabinet_id}")],
+    ])
 
 
 def delete_account_confirmation_kb() -> InlineKeyboardMarkup:

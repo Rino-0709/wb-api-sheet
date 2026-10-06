@@ -24,6 +24,37 @@ async def test_uncertain_batch_does_not_block_next_batch(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_empty_batch_does_not_end_other_campaigns(monkeypatch):
+    monkeypatch.setattr(ads.request_budget, 'read_page', AsyncMock(return_value=None))
+    get = AsyncMock(side_effect=[[], [{'advertId': 51, 'days': [
+        {'date': '2026-09-10', 'apps': [{'nm': [{'nmId': 1, 'sum': 25}]}]}
+    ]}]])
+    result = await ads.AdCampaignsService('test')._fetch_fullstats(
+        SimpleNamespace(get=get), list(range(1, 52)), {}, {}, {}, date(2026, 9, 1), date(2026, 9, 10))
+    assert get.await_count == 2
+    assert len(result) == 1 and result[0].advert_id == 51 and result[0].spend == 25
+
+
+@pytest.mark.asyncio
+async def test_empty_advertising_period_advances_until_last_window(monkeypatch):
+    progress = SimpleNamespace(cursor_date=None)
+    monkeypatch.setattr(coordinator, '_get_progress', AsyncMock(return_value=progress))
+    monkeypatch.setattr(coordinator, '_stream_spec_for', lambda *args: SimpleNamespace(interval_seconds=20))
+    sync = AsyncMock()
+    save = AsyncMock()
+    monkeypatch.setattr(coordinator, 'sync_ad_campaigns_period_to_db', sync)
+    monkeypatch.setattr(coordinator, '_mark_success', save)
+    for start, end, done in [(date(2026, 7, 8), date(2026, 8, 7), False),
+                             (date(2026, 8, 8), date(2026, 9, 7), False),
+                             (date(2026, 9, 8), date(2026, 10, 5), True)]:
+        progress.cursor_date = start
+        await coordinator._process_ads(1, coordinator.STREAM_ADS, 'sheet', 'test', date(2026, 7, 8), date(2026, 10, 5))
+        assert sync.await_args.kwargs['date_from'] == start
+        assert sync.await_args.kwargs['date_to'] == end
+        assert save.await_args.kwargs['done'] is done
+
+
+@pytest.mark.asyncio
 async def test_initial_funnel_catchup_does_not_queue_ads_or_finance(monkeypatch):
     monkeypatch.setattr(coordinator, '_get_progress', AsyncMock(return_value=SimpleNamespace(
         checkpoint_json={'target_date_to':'2026-09-10'})))

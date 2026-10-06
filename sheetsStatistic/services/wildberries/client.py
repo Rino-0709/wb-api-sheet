@@ -215,16 +215,12 @@ class WBClient:
                       and path.rstrip("/") != "/api/finance/v1/sales-reports/detailed")
         cached = await request_budget.read_page(page) if replayable else None
         fullstats = path.rstrip("/") == "/adv/v3/fullstats"
-        if fullstats and cached is not None and cached.get("data") is None:
-            import time
-            remaining = float(cached.get("retry_at") or 0) - time.time()
-            if remaining > 0:
-                raise WBRetryLaterError(method=method, path=path, status=200,
-                                        retry_after_seconds=remaining, url=url)
-            # Keep the marker for fair batch ordering until an actual retry is allowed.
-            if not cached.get("retry_at"):
-                await request_budget.discard_page(page)
-            cached = None
+        if fullstats and cached is not None and "data" in cached and cached["data"] is None:
+            # Legacy markers record a successful JSON null for this exact batch.
+            # Reclassify that response, without changing the seller's HTTP quota.
+            await request_budget.discard_page(page)
+            await request_budget.save_page(page, [])
+            return []
         if cached is not None:
             return cached["data"]
 
@@ -327,18 +323,9 @@ class WBClient:
                     content_type = resp.content_type or ""
                     if "json" in content_type:
                         data = await resp.json()
-                        if fullstats and data is None:
-                            import time
-                            await request_budget.mark_uncertain_page(page, time.time() + max(gap, 60))
-                            logger.warning(
-                                "Advertising fullstats returned JSON null (HTTP {}); "
-                                "not cached, retry deferred without changing existing data",
-                                resp.status,
-                            )
-                            raise WBRetryLaterError(
-                                method=method, path=path, status=resp.status,
-                                retry_after_seconds=max(gap, 60), url=url,
-                            )
+                        if fullstats and resp.status == 200 and data is None:
+                            logger.info("Advertising fullstats: no statistics for this batch/period (JSON null)")
+                            data = []
                         if replayable:
                             await request_budget.save_page(page, data)
                         return data

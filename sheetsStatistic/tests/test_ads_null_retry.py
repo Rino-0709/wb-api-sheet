@@ -20,12 +20,14 @@ def setup(monkeypatch, cached, wait):
 
 
 @pytest.mark.asyncio
-async def test_old_null_discarded_but_cooldown_preserved(monkeypatch):
-    client, budget = setup(monkeypatch, {'data': None}, 1234)
-    with pytest.raises(module.WBRetryLaterError) as error:
-        await client.get('/adv/v3/fullstats')
-    assert error.value.retry_after_seconds == 1234
+@pytest.mark.parametrize('cached', [{'data': None}, {'data': None, 'retry_at': 9999999999}])
+async def test_old_null_is_completed_without_resetting_http_cooldown(monkeypatch, cached):
+    client, budget = setup(monkeypatch, cached, 1234)
+    assert await client.get('/adv/v3/fullstats') == []
     budget.discard_page.assert_awaited_once()
+    budget.save_page.assert_awaited_once()
+    assert budget.save_page.await_args.args[1] == []
+    budget.reserve.assert_not_awaited()
     client._session.request.assert_not_called()
 
 
@@ -38,15 +40,39 @@ async def test_empty_list_remains_valid_cached_response(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fresh_null_not_cached_or_converted_to_zero(monkeypatch):
+async def test_fresh_null_is_cached_as_empty_batch(monkeypatch):
     client, budget = setup(monkeypatch, None, 0)
     response = SimpleNamespace(status=200, headers={}, content_type='application/json',
                                raise_for_status=Mock(), json=AsyncMock(return_value=None))
     context = AsyncMock()
     context.__aenter__.return_value = response
     client._session.request.return_value = context
-    with pytest.raises(module.WBRetryLaterError) as error:
-        await client.get('/adv/v3/fullstats')
-    assert error.value.retry_after_seconds == 3600
-    budget.save_page.assert_not_awaited()
+    assert await client.get('/adv/v3/fullstats') == []
+    assert budget.save_page.await_args.args[1] == []
+    budget.mark_uncertain_page.assert_not_awaited()
     budget.reserve.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_invalid_json_is_not_treated_as_no_advertising(monkeypatch):
+    client, budget = setup(monkeypatch, None, 0)
+    response = SimpleNamespace(status=200, headers={}, content_type='application/json',
+                               raise_for_status=Mock(), json=AsyncMock(side_effect=ValueError('invalid JSON')))
+    context = AsyncMock()
+    context.__aenter__.return_value = response
+    client._session.request.return_value = context
+    with pytest.raises(ValueError):
+        await client.get('/adv/v3/fullstats')
+    budget.save_page.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_null_normalization_is_not_applied_to_other_endpoints(monkeypatch):
+    client, budget = setup(monkeypatch, None, 0)
+    response = SimpleNamespace(status=200, headers={}, content_type='application/json',
+                               raise_for_status=Mock(), json=AsyncMock(return_value=None))
+    context = AsyncMock()
+    context.__aenter__.return_value = response
+    client._session.request.return_value = context
+    assert await client.get('/adv/v1/promotion/count') is None
+    assert budget.save_page.await_args.args[1] is None

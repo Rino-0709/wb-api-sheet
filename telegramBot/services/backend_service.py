@@ -228,6 +228,25 @@ class BackendService:
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return None
 
+    async def delete_cabinet(self, user_id: int, cabinet_id: int) -> AccountDeletionResult:
+        """Delete one cabinet without touching the bot profile or other cabinets."""
+        if self._session is None:
+            await self.start()
+        try:
+            async with self._session.post(
+                f"{self._base_url}/api/v1/sheets/delete-cabinet",
+                json={"user_id": user_id, "cabinet_id": cabinet_id},
+                timeout=aiohttp.ClientTimeout(total=180),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    deleted = data.get("deleted") is True and data.get("cabinet_id") == cabinet_id
+                    return AccountDeletionResult(success=deleted, deleted=deleted)
+                return AccountDeletionResult(success=False, error=f"HTTP {resp.status}")
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, AttributeError) as exc:
+            logger.warning("Cabinet deletion not confirmed cabinet={} error={}", cabinet_id, type(exc).__name__)
+            return AccountDeletionResult(success=False, error=type(exc).__name__)
+
     async def delete_account(self, user_id: int) -> AccountDeletionResult:
         """Permanently remove a free-service account and its data."""
         if self._session is None:

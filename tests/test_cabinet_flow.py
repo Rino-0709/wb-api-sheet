@@ -177,6 +177,124 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([n.user_id for n in (await db.execute(select(CabinetNotification))).scalars()], [999])
             self.assertEqual(len((await db.execute(select(ClientAccount))).scalars().all()), 1)
 
+    async def test_delete_single_preserves_other_cabinets_owner_subscription_and_quota(self):
+        from database.models import (ClientPlatform, ClientSubscription, SubscriptionState,
+                                     ClientSyncJob, ManualInputValue, WBRequestBudget, WBRequestPage)
+        from services.initial_load import latest_initial_job
+        a = await self.create()
+        b = await self.create(sid="seller_b", name="Shop B")
+        foreign = await self.create(owner=999, sid="seller_c")
+        deadline = self.now + timedelta(days=1)
+        async with self.session() as db:
+            owner = ClientAccount(platform=ClientPlatform.TELEGRAM, platform_user_id="101")
+            db.add(owner)
+            await db.flush()
+            owner_id = owner.id
+            subscription = ClientSubscription(client_id=owner_id, state=SubscriptionState.ACTIVE,
+                                               started_at=self.now, expires_at=self.now + timedelta(days=30))
+            db.add(subscription)
+            db.add(WBRequestBudget(key="seller-quota", next_allowed_at=deadline))
+            cabinets = (await db.scalars(select(UserSheet).order_by(UserSheet.id))).all()
+            target_client = cabinets[0].client_id
+            old_sheet = cabinets[0].spreadsheet_id
+            preserved_sheets = {c.spreadsheet_id for c in cabinets[1:]}
+            for cabinet in cabinets:
+                scope = f"scope-{cabinet.id}"
+                db.add(ClientSyncProgress(client_id=cabinet.client_id, stream_key="backfill_ads",
+                                         checkpoint_json={"request_scope": scope}))
+                db.add(WBRequestPage(scope=scope, key="cached-page", payload={"data": [cabinet.id]}))
+                db.add(CabinetNotification(cabinet_id=cabinet.id, user_id=cabinet.telegram_id,
+                    cabinet_name=cabinet.cabinet_name, sheet_url=cabinet.spreadsheet_url, due_at=self.now))
+                db.add(ManualInputValue(spreadsheet_id=cabinet.spreadsheet_id, entity_type="sku",
+                    entity_key="sku-1", field_key="cost", report_date=self.now.date(), value_json="100"))
+            await db.flush()
+            subscription_id = subscription.id
+        result = await sheets.delete_cabinet(sheets.DeleteCabinetRequest(user_id=101, cabinet_id=a.cabinet_id))
+        self.assertTrue(result.deleted)
+        self.assertEqual(result.cabinet_id, a.cabinet_id)
+        self.drive.delete_file.assert_awaited_once_with(old_sheet)
+        async with self.session() as db:
+            self.assertEqual(set(await db.scalars(select(UserSheet.id))), {b.cabinet_id, foreign.cabinet_id})
+            self.assertEqual(set(await db.scalars(select(CabinetNotification.cabinet_id))), {b.cabinet_id, foreign.cabinet_id})
+            self.assertEqual(set(await db.scalars(select(ManualInputValue.spreadsheet_id))), preserved_sheets)
+            self.assertIsNone(await db.get(ClientAccount, target_client))
+            self.assertIsNotNone(await db.get(ClientAccount, owner_id))
+            self.assertEqual((await db.get(ClientSubscription, subscription_id)).state, SubscriptionState.ACTIVE)
+            self.assertEqual((await db.get(WBRequestBudget, "seller-quota")).next_allowed_at, deadline)
+            self.assertEqual(set(await db.scalars(select(WBRequestPage.scope))),
+                             {f"scope-{b.cabinet_id}", f"scope-{foreign.cabinet_id}"})
+            self.assertEqual(len(list(await db.scalars(select(ClientSyncJob)))), 2)
+        recreated = await self.create()
+        self.assertNotEqual(recreated.cabinet_id, a.cabinet_id)
+        async with self.session() as db:
+            cabinet = await db.get(UserSheet, recreated.cabinet_id)
+            self.assertNotEqual(cabinet.spreadsheet_id, old_sheet)
+            self.assertIsNone(cabinet.link_available_at)
+            job = await latest_initial_job(db, cabinet.client_id)
+            self.assertEqual((job.target_date_to - job.target_date_from).days + 1, 90)
+
+    async def test_single_delete_rejects_foreign_or_missing_before_side_effects(self):
+        from services.client_tasks import is_client_paused
+        a = await self.create()
+        for owner, cabinet_id in [(999, a.cabinet_id), (101, a.cabinet_id + 1000)]:
+            with patch.object(sheets, "remove_user_job") as remove, \
+                 patch.object(sheets, "cancel_client_tasks", AsyncMock()) as cancel:
+                with self.assertRaises(sheets.HTTPException) as raised:
+                    await sheets.delete_cabinet(sheets.DeleteCabinetRequest(user_id=owner, cabinet_id=cabinet_id))
+                self.assertEqual(raised.exception.status_code, 404)
+                remove.assert_not_called()
+                cancel.assert_not_awaited()
+                self.assertFalse(is_client_paused(cabinet_id))
+        self.drive.delete_file.assert_not_awaited()
+        async with self.session() as db:
+            self.assertTrue((await db.get(UserSheet, a.cabinet_id)).is_active)
+
+    async def test_single_delete_drive_failure_is_retryable_and_other_cabinet_stays_active(self):
+        from services.client_tasks import is_client_paused
+        a = await self.create()
+        b = await self.create(sid="seller_b")
+        self.drive.delete_file.side_effect = RuntimeError("Drive unavailable")
+        request = sheets.DeleteCabinetRequest(user_id=101, cabinet_id=a.cabinet_id)
+        with self.assertRaises(sheets.HTTPException) as raised:
+            await sheets.delete_cabinet(request)
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertFalse(is_client_paused(a.cabinet_id))
+        async with self.session() as db:
+            self.assertFalse((await db.get(UserSheet, a.cabinet_id)).is_active)
+            self.assertTrue((await db.get(UserSheet, b.cabinet_id)).is_active)
+        self.drive.delete_file.side_effect = None
+        self.assertTrue((await sheets.delete_cabinet(request)).deleted)
+        with self.assertRaises(sheets.HTTPException) as raised:
+            await sheets.delete_cabinet(request)
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertEqual(self.drive.delete_file.await_count, 2)
+
+    async def test_single_delete_cancels_only_target_tasks(self):
+        from services.client_tasks import track_client_task, is_client_paused
+        a = await self.create()
+        b = await self.create(sid="seller_b")
+        async def work(cabinet_id, started):
+            async with track_client_task(cabinet_id):
+                started.set()
+                await asyncio.sleep(60)
+        started_a, started_b = asyncio.Event(), asyncio.Event()
+        task_a = asyncio.create_task(work(a.cabinet_id, started_a))
+        task_b = asyncio.create_task(work(b.cabinet_id, started_b))
+        try:
+            await started_a.wait()
+            await started_b.wait()
+            async def delete_file(spreadsheet_id):
+                self.assertTrue(is_client_paused(a.cabinet_id))
+                self.assertFalse(is_client_paused(b.cabinet_id))
+            self.drive.delete_file.side_effect = delete_file
+            await sheets.delete_cabinet(sheets.DeleteCabinetRequest(user_id=101, cabinet_id=a.cabinet_id))
+            self.assertTrue(task_a.cancelled())
+            self.assertFalse(task_b.done())
+        finally:
+            task_a.cancel()
+            task_b.cancel()
+            await asyncio.gather(task_a, task_b, return_exceptions=True)
+
     async def test_replacement_cancels_old_running_job_without_resetting_wb_deadline(self):
         from database.models import ClientSyncJob, SyncJobStatus, SyncJobType
         from services.client_tasks import track_client_task, is_client_paused
