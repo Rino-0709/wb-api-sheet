@@ -1,5 +1,58 @@
 # Worker service account
 
+## RNP summaries rollout (2026-10-06)
+
+Release `422e0cd` deployed to worker `77.91.115.226` at 19:49 UTC. Only
+`services/sheets/rnp_cluster_builder.py` and `services/sheets/rnp_sku_builder.py`
+were replaced, after matching their pre-deploy hashes against `3fa74ea`.
+Includes the weekly-logistics fix from `4f0926f`. No environment, dependencies,
+DB records/schema, bots, web API, template or Apps Script changes.
+
+- Source backup: `/root/wbstatistic-releases/rnp-summaries-worker-422e0cd-20261006T194917Z`.
+- BrandMart backup: `/root/wbstatistic-releases/rnp-summaries-brandmart-20261006T194942Z`.
+- Cabinet 8 / client 11 and workbook
+  `1fYiBIYyfmBdV2CIpH4CxSm-srgQvS4-mD2RDk0zr2GM` revalidated before writing.
+- Changed only SKU `C6:D126` (242 cells) and the 39 weekly logistics cells in
+  cluster rows 136:138. Every changed result matched independent arithmetic over
+  existing daily cells. All report cells outside those coordinates and all
+  snapshotted manual inputs, selectors and periods remained unchanged.
+- All 13 logistics weeks reconciled. First week: 35,755.89 + 748.89 = 36,504.78.
+- SKU C18/C19 are now blank, not the meaningless 1,749.56% / 2,370.75% sums.
+  D18/D19 remain 18.04% / 24.44%. Verified D44 CTR 3.72%, D47 CPC 7.92093676,
+  D57 CPO 35.39990002, D58 CPS 37.23268982; the existing CPC display keeps three
+  decimals. D27 DRR 3.93%, D61 organic clicks 79.54%. C112 marketing total now
+  61,378.76 instead of `-`; external spend C110 remains 44,444.
+- A single Sheets write, 25,488-byte JSON; write 1.08 seconds, write plus
+  verification 3.11 seconds. No WB request was initiated by the repair.
+
+Two SKU causes were fixed: the zero-fallback conversion branch incorrectly ran
+before the no-total policy, and `SUMPRODUCT(ISNUMBER(values) * values)` still
+multiplied text `-`, with `IFERROR` hiding the error. Numeric daily cells are now
+filtered before SUM/AVERAGE. Matrix and standalone summary writers share one
+policy, preserving arithmetic daily averages (including numeric zeros), not
+silently changing them into weighted period ratios. D21 retains its separate
+order-rubles / order-count rule. Daily SKU metrics and all weekly SKU values
+were not changed. The previous bound Apps Script update remains a separate
+pending item under the external-marketing rollout below.
+
+Guarded deploy: `deploy_initial_history.py worker --rollout rnp-summaries
+--release 422e0cd` (inspect), then `--apply`; one-shot source rollout.
+`repair_brandmart_rnp_summaries.py` runs from the worker directory using its
+Python, inspecting by default. `--apply` backs up, checks for active jobs and
+concurrent edits, then changes only the allowlisted report cells. It rejects a
+recreated BrandMart binding or unexpected report layout. The repair's independent
+expected-value calculations have unit tests too.
+
+Verification: 457 backend tests passed, 3 skipped; compilation/diff checks passed.
+Worker health is OK, no new ERROR/traceback/429 or unexpected restarts appeared
+during observation. Environment hash and unrelated service PIDs stayed unchanged.
+
+Rollback: stop only the worker, restore the two manifest-listed source files with
+their ownership/modes, restart and health-check. No new runtime module to remove;
+do not restore DB/env/quota state. For a sheet rollback, review `before.json` and
+restore only its `targets` ranges with `USER_ENTERED` after checking for later
+user edits. Never replay the full reports/input snapshot over concurrent changes.
+
 ## External marketing rollout (2026-10-06)
 
 Release `18d274f` deployed to worker `77.91.115.226` at 19:13 UTC. Four Python
