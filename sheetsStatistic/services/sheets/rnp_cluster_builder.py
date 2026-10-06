@@ -1042,6 +1042,7 @@ async def create_rnp_cluster_sheet(
     # See tech_helper_formulas earlier in this method.
 
 
+    # Logistics rows contain daily amounts, so weekly cells must sum, not average.
     avg_like_keys = {
 
         "avg_price_before", "spp_pct", "avg_price_after", "avg_rating",
@@ -1050,7 +1051,7 @@ async def create_rnp_cluster_sheet(
 
         "ad_cpc", "cpo", "cps", "buyout_pct", "marketing_pct", "cost_sum", "fbs_stock",
 
-        "logistics_to", "logistics_back", "roi_day", "avg_profit_per_sale",
+        "roi_day", "avg_profit_per_sale",
 
     }
 

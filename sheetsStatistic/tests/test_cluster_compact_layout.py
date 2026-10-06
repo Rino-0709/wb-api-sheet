@@ -211,6 +211,68 @@ def test_wb_stock_includes_unlisted_warehouses_but_not_fbs(no_external_io, data_
     assert service.cells[107, 5] == 5
 
 
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("start,end", [
+    (date(2026, 7, 6), date(2026, 7, 12)),  # Full week.
+    (date(2026, 7, 8), date(2026, 7, 12)),  # First partial week.
+    (date(2026, 7, 12), date(2026, 7, 12)),  # A Sunday-only week.
+    (date(2026, 7, 8), date(2026, 7, 19)),  # Adjacent weeks must not overlap.
+])
+def test_weekly_logistics_sums_components_instead_of_averaging(
+    no_external_io, data_sources, monkeypatch, fast, start, end,
+):
+    amounts = {0: (12.5, 2.5), 1: (30, 0), 2: (0, 4),
+               3: None, 4: (14, 6), 5: (0, 0), 6: (21, 7)}
+
+    async def finance(self, spreadsheet_id, nm_ids, date_from, date_to):
+        rows = []
+        for offset in range((date_to - date_from).days + 1):
+            day = date_from + timedelta(days=offset)
+            if amounts[day.weekday()] is None:
+                continue
+            forward, backward = amounts[day.weekday()]
+            for nm in nm_ids:
+                rows += [
+                    {"rrDate": day.isoformat(), "nmId": nm, "deliveryService": forward,
+                     "deliveryAmount": 1, "returnAmount": 0},
+                    {"rrDate": day.isoformat(), "nmId": nm, "deliveryService": backward,
+                     "deliveryAmount": 0, "returnAmount": 1},
+                ]
+        return rows
+
+    monkeypatch.setattr(builder.FinanceDbService, "get_rows_for_nms", finance)
+    service = CompactSheets()
+    for group, count, refresh_fast in [("A", 2, fast), ("B", 1, True)]:
+        service.group = group
+        build(no_external_io, service, fast=refresh_fast, start=start, end=end)
+        week_start = 5
+        day = start
+        expected_week = [0.0, 0.0]
+        for col, weekday in enumerate(service.header, 5):
+            if weekday != "неделя":
+                forward, backward = amounts[day.weekday()] or (0, 0)
+                expected_week[0] += forward * count
+                expected_week[1] += backward * count
+                day += timedelta(days=1)
+                continue
+            totals = []
+            for row in (136, 137, 138):
+                # These short fixtures stay within A:Z; single-day ranges have no colon.
+                first, last = chr(64 + week_start), chr(64 + col - 1)
+                span = f"{first}{row}:{last}{row}" if first != last else f"{first}{row}"
+                expected_formula = f'=ЕСЛИ($A$1="";"";ЕСЛИ(СЧЁТ({span})>0;СУММ({span});"-"))'
+                assert service.cells[row, col] == expected_formula
+                numbers = [service.cells[row, daily_col] for daily_col in range(week_start, col)
+                           if isinstance(service.cells[row, daily_col], (int, float))]
+                totals.append(sum(numbers))
+            assert totals[:2] == pytest.approx(expected_week)
+            assert totals[2] == pytest.approx(sum(totals[:2]))
+            week_start, expected_week = col + 1, [0.0, 0.0]
+        for row in (136, 137, 138):
+            assert "SUM(FILTER(" in service.cells[row, 3]
+            assert "AVERAGE(FILTER(" in service.cells[row, 4]
+
+
 def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_external_io, data_sources):
     service = CompactSheets()
     service.count = 30
@@ -307,6 +369,8 @@ def test_expansion_and_period_shift_keep_formulas_inside_compact_layout(no_exter
     assert "DC$5" in service.cells[140, 4]
     assert "DC140" in service.cells[140, 2]
     assert "СУММ(E73:I73)" in service.cells[73, 10]  # Sunday weekly total.
+    for row in (136, 137, 138):
+        assert f"СУММ(E{row}:I{row})" in service.cells[row, 10]
     assert all(row <= 141 for row, _ in service.cells)
     for request in service.structure_writes:
         cell_range = request.get("repeatCell", {}).get("range", {})
@@ -316,6 +380,8 @@ def test_expansion_and_period_shift_keep_formulas_inside_compact_layout(no_exter
     # Same width, but a different weekday/week layout must replace former week cells.
     build(no_external_io, service, fast=True, start=date(2026, 7, 9), end=date(2026, 10, 6))
     assert "СУММ(E73:H73)" in service.cells[73, 9]
+    for row in (136, 137, 138):
+        assert f"СУММ(E{row}:H{row})" in service.cells[row, 9]
     assert service.cells[73, 10] == 0  # Monday, not the former weekly total.
     build(no_external_io, service, fast=True, start=date(2026, 7, 9), end=date(2026, 7, 10))
     assert any(req.get("updateCells", {}).get("range", {}).get("startColumnIndex") == 6
