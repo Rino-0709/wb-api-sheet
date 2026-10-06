@@ -20,6 +20,9 @@ from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
 from services.sheets.cluster_label_layout import validate_label_layout
 from services.sheets.number_formats import metric_format_requests
+from services.sheets.value_batches import (
+    MAX_VALUE_PAYLOAD_BYTES, build_value_batches, json_payload_bytes,
+)
 from services.sheets.cluster_ad_costs import (
     advertising_period_ratios,
     advertising_unit_costs, average_cost, advertising_totals, numeric_sum, SERVER_AD_KEYS, SERVER_DRR_KEYS, advertising_drr,
@@ -1650,51 +1653,32 @@ async def create_rnp_cluster_sheet(
         *,
         value_input_option: str,
         chunk_size: int = 500,
-        max_payload_bytes: int = 2_000_000,
+        max_payload_bytes: int = MAX_VALUE_PAYLOAD_BYTES,
+        matrix: bool = False,
     ) -> None:
-        if not data:
-            return
-
-        current_chunk: list[dict[str, Any]] = []
-        current_bytes = 64
-        chunk_count = 0
-
-        async def _flush_chunk() -> None:
-            nonlocal current_chunk, current_bytes, chunk_count
-            if not current_chunk:
-                return
-            chunk = current_chunk
-            build_profile.size(value_chunks=1, cells=sum(len(row) for item in chunk for row in item.get('values', [])),
-                               payload_bytes=len(json.dumps(chunk, ensure_ascii=False).encode('utf-8')))
-            current_chunk = []
-            current_bytes = 64
-            chunk_count += 1
+        batches = build_value_batches(
+            data, value_input_option=value_input_option,
+            max_payload_bytes=max_payload_bytes, max_ranges=chunk_size,
+        )
+        payload_sizes = []
+        for body in batches:
+            cells = sum(len(row) for item in body["data"] for row in item["values"])
+            payload_bytes = json_payload_bytes(body)
+            payload_sizes.append(payload_bytes)
+            if matrix:
+                build_profile.size(matrix_cells=cells, matrix_chunks=1, matrix_payload_bytes=payload_bytes)
+            else:
+                build_profile.size(cells=cells, value_chunks=1, payload_bytes=payload_bytes)
             await self._run_sync(
                 self._svc.spreadsheets().values().batchUpdate(
                     spreadsheetId=sid,
-                    body={"valueInputOption": value_input_option, "data": chunk},
+                    body=body,
                 ).execute
             )
-
-        for item in data:
-            item_bytes = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
-            should_flush = (
-                current_chunk
-                and (
-                    len(current_chunk) >= chunk_size
-                    or current_bytes + item_bytes > max_payload_bytes
-                )
-            )
-            if should_flush:
-                await _flush_chunk()
-            current_chunk.append(item)
-            current_bytes += item_bytes
-
-        await _flush_chunk()
-        if chunk_count > 1:
+        if len(batches) > 1:
             logger.info(
-                f"РНП по склейке: split values.batchUpdate into {chunk_count} chunks "
-                f"({len(data)} ranges, option={value_input_option})"
+                "Cluster values.batchUpdate: {} chunks, {}-{} bytes, option={}, matrix={}",
+                len(batches), min(payload_sizes), max(payload_sizes), value_input_option, matrix,
             )
 
     async def _write_formula_matrix_in_chunks() -> None:
@@ -1707,24 +1691,13 @@ async def create_rnp_cluster_sheet(
             return
         # A new period, changed formula, cold cache or force-full rebuild must
         # replace former week/day cells, even when the column count is unchanged.
-        chunk_rows = 500
-        for chunk_start in range(0, n_formula_rows, chunk_rows):
-            chunk_end = min(chunk_start + chunk_rows, n_formula_rows)
-            build_profile.size(matrix_cells=sum(len(row) for row in formula_matrix[chunk_start:chunk_end]), matrix_chunks=1)
-            row_start = DATA_START_ROW + chunk_start
-            row_end = DATA_START_ROW + chunk_end - 1
-            await self._run_sync(
-                self._svc.spreadsheets().values().batchUpdate(
-                    spreadsheetId=sid,
-                    body={
-                        "valueInputOption": "USER_ENTERED",
-                        "data": [{
-                            "range": f"'РНП по склейке'!{first_col}{row_start}:{last_col}{row_end}",
-                            "values": formula_matrix[chunk_start:chunk_end],
-                        }],
-                    },
-                ).execute
-            )
+        await _batch_update_values_in_chunks(
+            [{
+                "range": f"'РНП по склейке'!{first_col}{DATA_START_ROW}:{last_col}{total_rows}",
+                "values": formula_matrix,
+            }],
+            value_input_option="USER_ENTERED", matrix=True,
+        )
 
 
     def _member_info(index: int) -> dict[str, Any] | None:
