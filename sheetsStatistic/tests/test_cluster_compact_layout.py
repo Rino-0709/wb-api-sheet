@@ -156,6 +156,8 @@ def data_sources(monkeypatch):
 
     async def finance(self, spreadsheet_id, nm_ids, date_from, date_to):
         return [{"rrDate": (date_from + timedelta(days=offset)).isoformat(), "nmId": nm,
+                 "sellerOperName": "Продажа", "docTypeName": "Продажа",
+                 "retailPriceWithDisc": 100, "retailAmount": 400, "ppvzReward": 0,
                  "vw": 5, "vwNds": 0, "acquiringFee": 1, "deliveryService": 3,
                  "deliveryAmount": 1, "paidStorage": 2, "paidAcceptance": 1, "quantity": 4}
                 for nm in nm_ids for offset in range((date_to - date_from).days + 1)]

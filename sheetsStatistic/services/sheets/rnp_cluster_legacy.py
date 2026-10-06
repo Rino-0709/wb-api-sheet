@@ -15,6 +15,7 @@ from database.models import ManualInputValue
 from database.session import get_session
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
+from services.wb_commission import UnsupportedCommissionOperation, sale_fees
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
@@ -1922,8 +1923,7 @@ async def create_rnp_cluster_sheet(
                     "paid_acceptance_rub": 0.0,
                     "quantity": 0.0,
                 })
-                commission_value = float(row.get("vw") or 0.0) + float(row.get("vwNds") or 0.0)
-                acquiring_value = float(row.get("acquiringFee") or 0.0)
+                commission_value, acquiring_value = sale_fees(row)
                 delivery_service_value = abs(float(row.get("deliveryService") or 0.0))
                 delivery_amount_value = abs(float(row.get("deliveryAmount") or 0.0))
                 return_amount_value = abs(float(row.get("returnAmount") or 0.0))
@@ -1955,6 +1955,8 @@ async def create_rnp_cluster_sheet(
                 totals["logistics_to_rub"] += logistics_to_value
                 totals["logistics_back_rub"] += logistics_back_value
                 totals["quantity"] += quantity_value
+        except UnsupportedCommissionOperation:
+            raise
         except Exception as exc:
             logger.warning(f"РНП по склейке: failed to load finance totals for commission rows: {exc}")
             finance_totals_by_day = {}
@@ -2007,20 +2009,20 @@ async def create_rnp_cluster_sheet(
             _set_summary_value("cost_sum", col_idx, _num_value(round(day_cost_sum, 2)) if has_any_cost else "")
 
             finance_totals = finance_totals_by_day.get(day_key)
-            wb_commission_total = float((finance_totals or {}).get("wb_commission_rub") or 0.0)
-            acquiring_total = float((finance_totals or {}).get("acquiring_rub") or 0.0)
+            wb_commission_total = round(float((finance_totals or {}).get("wb_commission_rub") or 0.0), 2)
+            acquiring_total = round(float((finance_totals or {}).get("acquiring_rub") or 0.0), 2)
             logistics_to_total = float((finance_totals or {}).get("logistics_to_rub") or 0.0)
             logistics_back_total = float((finance_totals or {}).get("logistics_back_rub") or 0.0)
-            commission_total_rub = wb_commission_total + acquiring_total
+            commission_total_rub = round(wb_commission_total + acquiring_total, 2)
             has_finance = bool(finance_totals)
 
             if has_finance:
-                _set_summary_value("commission_avg", col_idx, _num_value(abs(wb_commission_total)))
-                _set_summary_value("commission_pct", col_idx, _num_value(abs(acquiring_total)))
+                _set_summary_value("commission_avg", col_idx, _num_value(wb_commission_total))
+                _set_summary_value("commission_pct", col_idx, _num_value(acquiring_total))
             else:
                 _set_summary_value("commission_avg", col_idx, "-")
                 _set_summary_value("commission_pct", col_idx, "-")
-            _set_summary_value("commission_rub", col_idx, _num_value(abs(commission_total_rub)) if has_finance else "-")
+            _set_summary_value("commission_rub", col_idx, _num_value(commission_total_rub) if has_finance else "-")
             _set_summary_value("logistics_to", col_idx, _num_value(logistics_to_total) if logistics_to_total > 0 else "-")
             _set_summary_value("logistics_back", col_idx, _num_value(logistics_back_total))
             if (logistics_to_total + logistics_back_total) > 0:

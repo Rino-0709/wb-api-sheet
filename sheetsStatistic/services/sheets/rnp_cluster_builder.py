@@ -16,6 +16,7 @@ from database.session import get_session
 from services.external_marketing import external_marketing_formula, external_target_matches
 from services.sheets.my_products_costs import build_my_products_cost_lookup
 from services.storage.finance_db import FinanceDbService
+from services.wb_commission import UnsupportedCommissionOperation, sale_fees
 from services.storage.rnp_cluster_metrics import ClusterDayMetrics, RnpClusterMetricsService
 from services.sheets import build_profile
 from services.sheets import cluster_formula_cache
@@ -1533,8 +1534,7 @@ async def create_rnp_cluster_sheet(
                     "paid_acceptance_rub": 0.0,
                     "quantity": 0.0,
                 })
-                commission_value = float(row.get("vw") or 0.0) + float(row.get("vwNds") or 0.0)
-                acquiring_value = float(row.get("acquiringFee") or 0.0)
+                commission_value, acquiring_value = sale_fees(row)
                 delivery_service_value = abs(float(row.get("deliveryService") or 0.0))
                 delivery_amount_value = abs(float(row.get("deliveryAmount") or 0.0))
                 return_amount_value = abs(float(row.get("returnAmount") or 0.0))
@@ -1566,6 +1566,8 @@ async def create_rnp_cluster_sheet(
                 totals["logistics_to_rub"] += logistics_to_value
                 totals["logistics_back_rub"] += logistics_back_value
                 totals["quantity"] += quantity_value
+        except UnsupportedCommissionOperation:
+            raise
         except Exception as exc:
             logger.warning(f"РНП по склейке: failed to load finance totals for commission rows: {exc}")
             finance_totals_by_day = {}

@@ -10,6 +10,15 @@ from services.storage.finance_db import _normalize_row
 from tests.test_cluster_compact_layout import CompactSheets, build, data_sources
 from tests.test_cluster_value_batches import no_external_io
 from services.sheets import rnp_cluster_builder as cluster
+from services.sheets import rnp_cluster_legacy as legacy
+from tests.test_cluster_value_batches import run_sync
+
+
+def fee_row(vw, vat, fee, seller=0, buyer=0, reward=0):
+    return {"sellerOperName": "Продажа" if seller else "Коррекция продаж",
+            "docTypeName": "Продажа", "quantity": 1,
+            "retailPriceWithDisc": seller, "retailAmount": buyer, "ppvzReward": reward,
+            "vw": vw, "vwNds": vat, "acquiringFee": fee}
 
 
 @pytest.mark.parametrize("sign", [-1, 1])
@@ -28,6 +37,7 @@ def test_finance_normalization_preserves_source_signs(sign):
     ([(-1.004, 0, 0), (-1.004, 0, 0)], (-2.01, 0)),
     ([(0, 0, 0)], (0, 0)),
     ([], (0, 0)),
+    ([(-93.95409836065573, -20.67, 19.28, 850, 482, 12.254)], (265.63, 19.28)),
 ])
 async def test_sku_signed_metrics_and_builder(monkeypatch, entries, expected):
     start, end = date(2026, 7, 11), date(2026, 7, 12)
@@ -48,8 +58,8 @@ async def test_sku_signed_metrics_and_builder(monkeypatch, entries, expected):
         for day in (start, end)
     ]))
     monkeypatch.setattr(sku.FinanceDbService, "get_rows_for_nm", AsyncMock(return_value=[
-        {"rrDate": day.isoformat(), "vw": vw, "vwNds": vat, "acquiringFee": fee}
-        for day in (start, end) for vw, vat, fee in entries
+        {"rrDate": day.isoformat(), **fee_row(*entry)}
+        for day in (start, end) for entry in entries
     ]))
     metrics = await sku.RnpSkuMetricsService().build_metrics(
         "test", 1, "vendor", start, end, {start: 50, end: 50},
@@ -86,7 +96,7 @@ def test_cluster_signed_commissions_full_and_cached_refresh(no_external_io, data
 
     async def finance(self, spreadsheet_id, nm_ids, date_from, date_to):
         return [{"rrDate": (start + timedelta(days=offset)).isoformat(), "nmId": nm,
-                 "vw": vw, "vwNds": vat, "acquiringFee": fee}
+                 **fee_row(vw, vat, fee)}
                 for offset, (vw, vat, fee) in enumerate(amounts) for nm in nm_ids]
 
     monkeypatch.setattr(cluster.FinanceDbService, "get_rows_for_nms", finance)
@@ -105,3 +115,26 @@ def test_cluster_signed_commissions_full_and_cached_refresh(no_external_io, data
             assert "SUM(FILTER(" in service.cells[row, 3]
         weekly = [sum(service.cells[row, col] for col in range(5, 9)) for row in (133, 134, 135)]
         assert weekly[2] == pytest.approx(weekly[0] + weekly[1])
+
+
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("is_legacy", [False, True])
+def test_real_sale_formula_used_in_both_cluster_layouts(no_external_io, data_sources, monkeypatch, fast, is_legacy):
+    from tests.test_wb_commission import sale
+
+    async def finance(self, spreadsheet_id, nm_ids, date_from, date_to):
+        return [sale(nmId=nm, rrDate=date_from.isoformat()) for nm in nm_ids]
+
+    monkeypatch.setattr(cluster.FinanceDbService, "get_rows_for_nms", finance)
+    monkeypatch.setattr(legacy, "get_session", cluster.get_session)
+    service = CompactSheets()
+    target = legacy if is_legacy else cluster
+    no_external_io.run(target.create_rnp_cluster_sheet(
+        SimpleNamespace(_svc=service, _run_sync=run_sync), "test", 42,
+        date(2026, 7, 8), date(2026, 7, 8), fast_values_only=fast, skip_formatting=True,
+    ))
+    service.apply_writes()
+    first = 546 if is_legacy else 133
+    assert service.cells[first, 5] == 531.26
+    assert service.cells[first + 1, 5] == 38.56
+    assert service.cells[first + 2, 5] == 569.82

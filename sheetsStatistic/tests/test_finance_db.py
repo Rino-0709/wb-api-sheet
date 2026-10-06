@@ -146,6 +146,39 @@ async def setup_db(monkeypatch):
 SHEET_ID = "test-spreadsheet-001"
 
 
+@pytest.mark.asyncio
+async def test_sale_fee_dto_and_period_aggregation_parity():
+    from tests.test_wb_commission import sale
+    from services.wb_commission import sale_fees
+
+    start, end = date(2026, 7, 8), date(2026, 7, 9)
+    rows = [sale(), sale(rrdId=2, rrDate=end.isoformat(), sellerOperName="Возврат", docTypeName="Возврат"),
+            sale(rrdId=3, sellerOperName="Корректировка эквайринга", acquiringFee=0, forPay=62.96),
+            sale(rrdId=4, sellerOperName="Возмещение за выдачу и возврат товаров на ПВЗ")]
+    service = FinanceDbService()
+    await service.replace_period(SHEET_ID, start, end, rows)
+    all_rows = await service.get_rows(SHEET_ID, start, end)
+    assert all_rows == await service.get_rows_for_nm(SHEET_ID, 1, start, end)
+    assert all_rows == await service.get_rows_for_nms(SHEET_ID, {1}, start, end)
+    assert all("retailAmount" in row and "ppvzReward" in row for row in all_rows)
+    current, previous = await service.get_metrics_by_nm_for_periods(SHEET_ID, start, start, end, end)
+    for day, result in [(start, previous), (end, current)]:
+        fees = [sale_fees(row) for row in all_rows if row["rrDate"] == day.isoformat()]
+        assert result[1]["commission_rub"] == pytest.approx(sum(pair[0] for pair in fees))
+        assert result[1]["acquiring_rub"] == pytest.approx(sum(pair[1] for pair in fees))
+
+
+@pytest.mark.asyncio
+async def test_period_summary_rejects_unknown_fee_operation():
+    from services.wb_commission import UnsupportedCommissionOperation
+
+    day = date(2026, 7, 8)
+    service = FinanceDbService()
+    await service.replace_period(SHEET_ID, day, day, [_make_row(1, day.isoformat(), seller_oper_name="Неизвестная комиссия")])
+    with pytest.raises(UnsupportedCommissionOperation):
+        await service.get_metrics_by_nm_for_periods(SHEET_ID, day, day, day, day)
+
+
 class TestReplacePeriodIdempotency:
     """Calling replace_period twice with the same data produces the same result."""
 

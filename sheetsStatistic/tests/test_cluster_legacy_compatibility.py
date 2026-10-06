@@ -9,13 +9,13 @@ from services.sheets.cluster_legacy_layout import metric_format_requests
 from tests.test_cluster_value_batches import FakeSheets, FakeRequest, no_external_io, run_sync
 
 
-def test_legacy_builder_is_verified_production_source_with_only_private_imports():
+def test_legacy_builder_is_reviewed_source_with_seller_side_fees():
     source = Path(rnp_cluster_legacy.__file__).read_bytes().replace(b'\r\n', b'\n')
     source = source.replace(b'from services.sheets.cluster_legacy_layout import validate_label_layout',
                             b'from services.sheets.cluster_label_layout import validate_label_layout')
     source = source.replace(b'from services.sheets.cluster_legacy_layout import metric_format_requests',
                             b'from services.sheets.number_formats import metric_format_requests')
-    assert hashlib.sha256(source).hexdigest() == '194cb2fb11943c403e0fd1f490216f05c355adfdb78801ad12137267ed119553'
+    assert hashlib.sha256(source).hexdigest() == 'f8fcc1533711e887078ca87abba47ee3fc8e121d015adf12816440ea606cd784'
 
 
 def test_existing_layout_routes_to_legacy_without_compact_writes(no_external_io, monkeypatch):

@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from database.engine import create_tables
 from database.models import FinanceDetailedDaily, FinanceFetchLog
 from database.session import get_session
+from services.wb_commission import UnsupportedCommissionOperation, sale_fee_expressions
 
 _POSTGRES_SAFE_BATCH_SIZE = 300
 
@@ -186,6 +187,8 @@ class FinanceDbService:
                 "sellerOperName": m.seller_oper_name,
                 "quantity": m.quantity,
                 "retailPriceWithDisc": m.retail_price_with_disc,
+                "retailAmount": m.retail_amount,
+                "ppvzReward": m.ppvz_reward,
                 "ppvzSalesCommission": m.ppvz_sales_commission,
                 "forPay": m.for_pay,
                 "deliveryService": m.delivery_service,
@@ -234,6 +237,8 @@ class FinanceDbService:
                 "sellerOperName": m.seller_oper_name,
                 "quantity": m.quantity,
                 "retailPriceWithDisc": m.retail_price_with_disc,
+                "retailAmount": m.retail_amount,
+                "ppvzReward": m.ppvz_reward,
                 "ppvzSalesCommission": m.ppvz_sales_commission,
                 "forPay": m.for_pay,
                 "deliveryService": m.delivery_service,
@@ -287,6 +292,8 @@ class FinanceDbService:
                 "sellerOperName": m.seller_oper_name,
                 "quantity": m.quantity,
                 "retailPriceWithDisc": m.retail_price_with_disc,
+                "retailAmount": m.retail_amount,
+                "ppvzReward": m.ppvz_reward,
                 "ppvzSalesCommission": m.ppvz_sales_commission,
                 "forPay": m.for_pay,
                 "deliveryService": m.delivery_service,
@@ -311,6 +318,7 @@ class FinanceDbService:
     ) -> tuple[dict[int, dict[str, float]], dict[int, dict[str, float]]]:
         window_start = min(compare_from, current_from)
         window_end = max(compare_to, current_to)
+        commission, acquiring, unsupported = sale_fee_expressions(FinanceDetailedDaily)
 
         def _period_sum(column, date_from: date, date_to: date):
             return func.sum(
@@ -336,20 +344,30 @@ class FinanceDbService:
         )
 
         async with get_session() as session:
+            invalid = await session.execute(
+                select(FinanceDetailedDaily.seller_oper_name).where(
+                    FinanceDetailedDaily.spreadsheet_id == spreadsheet_id,
+                    FinanceDetailedDaily.rr_date >= window_start,
+                    FinanceDetailedDaily.rr_date <= window_end,
+                    unsupported,
+                ).limit(1)
+            )
+            if invalid.first() is not None:
+                raise UnsupportedCommissionOperation("Unclassified sale fees in finance period")
             result = await session.execute(
                 select(
                     FinanceDetailedDaily.nm_id,
-                    _period_sum(FinanceDetailedDaily.vw + FinanceDetailedDaily.vw_nds, compare_from, compare_to).label("compare_commission"),
+                    _period_sum(commission, compare_from, compare_to).label("compare_commission"),
                     _period_sum(FinanceDetailedDaily.delivery_service, compare_from, compare_to).label("compare_logistics"),
                     _period_sum(FinanceDetailedDaily.paid_acceptance, compare_from, compare_to).label("compare_acceptance"),
-                    _period_sum(FinanceDetailedDaily.acquiring_fee, compare_from, compare_to).label("compare_acquiring"),
+                    _period_sum(acquiring, compare_from, compare_to).label("compare_acquiring"),
                     _period_sum(FinanceDetailedDaily.for_pay, compare_from, compare_to).label("compare_for_pay"),
                     (_period_sum(current_sale_qty, compare_from, compare_to) - _period_sum(current_return_qty, compare_from, compare_to)).label("compare_buyouts_qty"),
                     (_period_sum(current_sale_sum, compare_from, compare_to) - _period_sum(current_return_sum, compare_from, compare_to)).label("compare_buyout_sum"),
-                    _period_sum(FinanceDetailedDaily.vw + FinanceDetailedDaily.vw_nds, current_from, current_to).label("current_commission"),
+                    _period_sum(commission, current_from, current_to).label("current_commission"),
                     _period_sum(FinanceDetailedDaily.delivery_service, current_from, current_to).label("current_logistics"),
                     _period_sum(FinanceDetailedDaily.paid_acceptance, current_from, current_to).label("current_acceptance"),
-                    _period_sum(FinanceDetailedDaily.acquiring_fee, current_from, current_to).label("current_acquiring"),
+                    _period_sum(acquiring, current_from, current_to).label("current_acquiring"),
                     _period_sum(FinanceDetailedDaily.for_pay, current_from, current_to).label("current_for_pay"),
                     (_period_sum(current_sale_qty, current_from, current_to) - _period_sum(current_return_qty, current_from, current_to)).label("current_buyouts_qty"),
                     (_period_sum(current_sale_sum, current_from, current_to) - _period_sum(current_return_sum, current_from, current_to)).label("current_buyout_sum"),

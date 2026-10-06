@@ -9,6 +9,7 @@ from sqlalchemy import select
 from database.models import ManualInputValue
 from database.session import get_session
 from services.external_marketing import external_target_matches
+from services.wb_commission import sale_fees
 from services.storage.ad_campaigns_db import AdCampaignsDbService
 from services.storage.feedbacks_db import FeedbacksDbService
 from services.storage.finance_db import FinanceDbService
@@ -241,8 +242,7 @@ class RnpSkuMetricsService:
             delivery_service = float(row.get("deliveryService") or 0.0)
             delivery_amount = float(row.get("deliveryAmount") or 0.0)
             return_amount = float(row.get("returnAmount") or 0.0)
-            wb_commission = float(row.get("vw") or 0.0) + float(row.get("vwNds") or 0.0)
-            acquiring = float(row.get("acquiringFee") or 0.0)
+            wb_commission, acquiring = sale_fees(row)
             paid_storage = float(row.get("paidStorage") or 0.0)
             paid_acceptance = float(row.get("paidAcceptance") or 0.0)
             # deliveryService carries the money, while deliveryAmount /
@@ -284,7 +284,7 @@ class RnpSkuMetricsService:
             day.ad_spend_unified = round(day.ad_spend_unified, 2)
             day.logistics_to_customer_rub = abs(round(day.logistics_to_customer_rub, 2))
             day.logistics_return_rub = abs(round(day.logistics_return_rub, 2))
-            # Keep WB's signed remuneration/adjustments, not their magnitudes.
+            # Seller-side fees retain genuine refunds and adjustments, never ABS.
             day.wb_commission_rub = round(day.wb_commission_rub, 2)
             day.acquiring_rub = round(day.acquiring_rub, 2)
             day.paid_storage_rub = abs(round(day.paid_storage_rub, 2))
