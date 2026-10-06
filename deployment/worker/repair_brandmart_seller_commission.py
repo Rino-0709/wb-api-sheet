@@ -24,7 +24,9 @@ from sqlalchemy.orm import Session
 from config import settings
 from database.engine import engine
 from services.sheets import rnp_cluster_builder as cluster
-from services.sheets.rnp_sku_builder import RnpSkuBuilder, _col_letter, _col_idx
+from services.sheets.rnp_sku_builder import (
+    RnpSkuBuilder, Period, _build_header_columns, _col_letter, _col_idx,
+)
 from services.storage import rnp_sku_metrics as sku
 from services.wb_commission import sale_fees
 from repair_brandmart_commission_signs import (
@@ -172,7 +174,12 @@ def main():
             prior, value = getattr(previous, field), getattr(current, field)
             observed = actual[0].get((row, c), "")
             if value is None:
-                assert observed in ("", "-"), (row, c, observed)
+                if prior is None:
+                    assert observed in ("", "-"), (row, c, observed)
+                else:
+                    updated[0][row, c] = "-" if row == 125 else ""
+                    assert close(observed, prior) or observed == updated[0][row, c], (row, c, observed, prior)
+                    expected[0][row, c] = updated[0][row, c]
                 continue
             # Only replace values reproduced by the previous or new calculation.
             assert close(observed, prior) or close(observed, value), (SKU, row, c, observed, prior, value)
@@ -192,15 +199,15 @@ def main():
             expected[1][row, c] = value
 
     # Keep the report's established weekly and overall formulas. SKU profits are numeric.
+    columns = _build_header_columns(Period(*periods[0]))
+    matrix = [[""] * len(columns) for _ in range(121)]
     week_start = 5
     for c in range(5, last_cols[0] + 1):
         if c in days[0]:
             continue
-        metrics = [new[0][days[0][dc].isoformat()] for dc in range(week_start, c)]
-        profit = round(sum(float(m.profit_day_rub or 0) for m in metrics), 2)
-        count = sum(m.buyout_count for m in metrics)
-        updated[0][126, c] = profit
-        updated[0][125, c] = round(profit / count, 6) if count > 0 else "-"
+        RnpSkuBuilder()._fill_weekly_column(matrix, c - 5, columns, week_start - 5, new[0])
+        updated[0][126, c] = matrix[126 - 6][c - 5]
+        updated[0][125, c] = matrix[125 - 6][c - 5]
         expected[0][126, c], expected[0][125, c] = updated[0][126, c], updated[0][125, c]
         week_start = c + 1
 
@@ -213,7 +220,30 @@ def main():
             changes.append({"range": f"'{title}'!C{row}:{_col_letter(last_cols[i] - 1)}{row}",
                             "values": [[updated[i].get((row, c), "") for c in range(3, last_cols[i] + 1)]]})
 
-    preview = {title: {"days": len(day_map), "first_commission": expected[i][targets[i][0], min(day_map)]}
+        week_start = 5
+        for c in range(5, last_cols[i] + 1):
+            if c in days[i]:
+                continue
+            for row in targets[i]:
+                if i == 0 and row in (125, 126):
+                    continue
+                formula = str(updated[i].get((row, c), ""))
+                assert "ABS(" not in formula.upper() and ("SUM(" in formula or "СУММ(" in formula)
+                values = [expected[i].get((row, dc), actual[i].get((row, dc), ""))
+                          for dc in range(week_start, c)]
+                numbers = [v for v in values if isinstance(v, (int, float))]
+                expected[i][row, c] = sum(numbers) if numbers or i == 0 else "-"
+            week_start = c + 1
+        for row in targets[i]:
+            values = [expected[i].get((row, c), actual[i].get((row, c), "")) for c in days[i]]
+            numbers = [v for v in values if isinstance(v, (int, float))]
+            expected[i][row, 3] = "" if row == 125 else sum(numbers) if numbers else "-"
+            if "<>0" in str(updated[i].get((row, 4), "")):
+                numbers = [v for v in numbers if v != 0]
+            expected[i][row, 4] = sum(numbers) / len(numbers) if numbers else "-"
+
+    preview = {title: {"days": len(day_map), "period": [str(v) for v in periods[i]],
+                       "first_fees": [expected[i][row, min(day_map)] for row in targets[i][:3]]}
                for i, (title, day_map) in enumerate(zip((SKU, CLUSTER), days))}
     assert read(inputs) == before_inputs and read(reports) == before and fingerprint() == before_db
     print(json.dumps({"preview": preview, "apply": args.apply}, ensure_ascii=False), flush=True)

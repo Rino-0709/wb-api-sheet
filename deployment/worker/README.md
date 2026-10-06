@@ -1,5 +1,39 @@
 # Worker service account
 
+## Seller-side commission rollout (2026-10-07 MSK)
+
+Release `a1de3dc` replaces the signed raw-remuneration presentation below with
+the agreed seller-side method. Deployed only to worker `77.91.115.226`,
+2026-10-06 21:37 UTC. The shared Python/SQL rule, finance read DTO, SKU and
+both cluster constructors changed (five runtime files). No DB migration or
+WB requests. Labels, configuration, bots and separate web API stay unchanged.
+See [calculation policy](../../docs/WB_SELLER_COMMISSION.md).
+
+- Source backup: `/root/wbstatistic-releases/seller-commission-worker-a1de3dc-20261006T213716Z`.
+- Workbook backup/result: `/root/wbstatistic-releases/seller-commission-brandmart-20261006T213920Z`.
+- Revalidated active cabinet 8 / client 11, BrandMart workbook and cluster members.
+  Current SKU period is July 8 to October 6 (91 days); cluster July 8 to October 5
+  (90 days). These current headers were preserved, not reset to an earlier snapshot.
+- Updated only SKU commission/acquiring/total and profit/profit-per-sale rows;
+  cluster commission/acquiring/total and profit row. Existing weekly and summary
+  formulas, blank-cost ROI, manual costs/plans, selectors and all other cells stayed intact.
+- July 8 SKU: `6916.88 + 498.41 = 7415.29`; cluster:
+  `28904.68 + 2062.62 = 30967.30`. Readback verified daily/weekly/overall values.
+  The daily method-2 sum retains WB's sub-cent remuneration precision until the
+  aggregate is rounded; it is not the sum of individually rounded payout residuals.
+- Scoped update/readback: 3.30 seconds. Constructor runs inside the repair are
+  dry captures, not full Google writes. Initial inspect caught a day whose old
+  apparent profit disappeared when a transport compensation was excluded; fixed
+  the repair's handling of that now-empty profit before any write.
+- DB fingerprints (finance, funnel, manual values), input ranges and out-of-scope
+  report cells are unchanged. SQL/Python parity verified on 53,610 finance rows / 91 products.
+- 534 tests passed, 3 skipped; compile checks passed. Health OK, no new observed
+  ERROR/traceback, unchanged environment hash and unrelated service PIDs.
+
+`repair_brandmart_seller_commission.py` is inspect-only unless `--apply` is given;
+it uses read-only DB transactions and needs the previous repair helper beside it.
+The known unrelated profit limitations are documented, not claimed fixed here.
+
 ## Signed commissions rollout (2026-10-06)
 
 Release `41b523d` deployed to worker `77.91.115.226` at 20:57 UTC. Only
