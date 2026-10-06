@@ -14,6 +14,7 @@ from services import nightly_window
 
 from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
 from config import settings
 from database.models import (
@@ -25,9 +26,11 @@ from database.models import (
     SyncJobStatus,
     SyncJobType,
     UserSheet,
+    CabinetNotification,
 )
 from database.session import get_session
 from services.runtime_state import ClientRuntimeService
+from services.initial_load import latest_initial_job
 from services.sheets.master_builder import MasterSheetBuilder
 from services.storage.ad_campaigns_sync import sync_ad_campaigns_period_to_db
 from services.storage.feedbacks_sync import (
@@ -89,6 +92,15 @@ def _target_period() -> tuple[date, date]:
     date_to = msk_yesterday()
     date_from = date_to - timedelta(days=29)
     return date_from, date_to
+
+
+async def _initial_period(client_id: int) -> tuple[date, date] | None:
+    async with get_session() as session:
+        job = await latest_initial_job(session, client_id)
+        if (job and job.status != SyncJobStatus.COMPLETED
+                and job.target_date_from and job.target_date_to):
+            return job.target_date_from, job.target_date_to
+    return None
 
 
 def _checkpoint_status(checkpoint_json: dict[str, Any] | None) -> str:
@@ -217,8 +229,9 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
             f"backfill_tick: skipping cabinet_id={cabinet_id} because a primary sync job is running"
         )
         return
-    date_from, date_to = _target_period()
-    if is_backfilling:
+    initial_period = await _initial_period(client_id) if is_backfilling else None
+    date_from, date_to = initial_period or _target_period()
+    if is_backfilling and initial_period is None:
         await _queue_initial_funnel_catchup(client_id, date_from, date_to)
     specs = tuple(_stream_spec_for(spec.key, wb_api_key) for spec in _stream_specs())
 
@@ -227,6 +240,9 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
         progress = await _get_progress(client_id, spec.key)
         if progress is None:
             checkpoint = _default_checkpoint(spec.interval_seconds)
+            checkpoint.update(target_date_from=date_from.isoformat(),
+                              target_date_to=date_to.isoformat(),
+                              initial_history=initial_period is not None)
             if spec.key == STREAM_ORDERS_RAW:
                 checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
             elif spec.key == STREAM_FUNNEL:
@@ -291,13 +307,14 @@ async def _run_client_backfill_tick_locked(cabinet_id: int) -> None:
             if updated and _progress_done(updated):
                 await clear_pages(scope)
                 state = dict(updated.checkpoint_json or {})
-                if ((not is_backfilling or spec.key == STREAM_FUNNEL) and state.get("pending_target_date_to")
+                if ((not is_backfilling or (initial_period is None and spec.key == STREAM_FUNNEL)) and state.get("pending_target_date_to")
                         and state["pending_target_date_to"] != state.get("target_date_to")):
                     pending_from = date.fromisoformat(state["pending_target_date_from"])
                     pending_to = date.fromisoformat(state["pending_target_date_to"])
                     replacement = _default_checkpoint(spec.interval_seconds)
                     replacement.update(target_date_from=pending_from.isoformat(),
                         target_date_to=pending_to.isoformat(), request_scope=uuid4().hex,
+                        initial_history=False,
                         pending_target_date_from=None, pending_target_date_to=None)
                     if spec.key == STREAM_FUNNEL:
                         replacement["direction"] = _FUNNEL_BACKFILL_DIRECTION
@@ -477,6 +494,7 @@ async def prepare_client_background_streams(
         next_checkpoint["next_allowed_at"] = float(checkpoint.get("next_allowed_at") or 0)
         next_checkpoint["target_date_from"] = stream_from.isoformat()
         next_checkpoint["target_date_to"] = date_to.isoformat()
+        next_checkpoint["initial_history"] = False
         if spec.key == STREAM_ORDERS_RAW:
             next_checkpoint["direction"] = _ORDERS_BACKFILL_DIRECTION
         elif spec.key == STREAM_FUNNEL:
@@ -564,6 +582,7 @@ async def _set_progress(
         old = dict(previous.checkpoint_json or {}) if previous else {}
         start, end = _target_period()
         metadata = {
+            "initial_history": old.get("initial_history", False),
             "target_date_from": old.get("target_date_from", start.isoformat()),
             "target_date_to": old.get("target_date_to", end.isoformat()),
             "request_scope": old.get("request_scope", uuid4().hex),
@@ -895,26 +914,35 @@ async def _process_ads(
     date_to: date,
 ) -> bool:
     spec = _stream_spec_for(stream_key, wb_api_key)
+    progress = await _get_progress(client_id, stream_key)
+    window_start = progress.cursor_date if progress and progress.cursor_date else date_from
+    if window_start > date_to:
+        await _mark_done(client_id, stream_key)
+        return False
+    window_end = min(window_start + timedelta(days=30), date_to)
     try:
         await sync_ad_campaigns_period_to_db(
             spreadsheet_id=spreadsheet_id,
             wb_api_key=wb_api_key,
-            date_from=date_from,
-            date_to=date_to,
+            date_from=window_start,
+            date_to=window_end,
             max_retry_wait_seconds=0,
         )
     except WBRetryLaterError as exc:
         await _mark_retry(
             client_id,
             stream_key,
-            cursor_date=None,
+            cursor_date=window_start,
             retry_after_seconds=exc.retry_after_seconds,
             interval_seconds=spec.interval_seconds,
             error_text=str(exc),
         )
         return bool(getattr(exc, "rows", []))
 
-    await _mark_done(client_id, stream_key)
+    next_day = window_end + timedelta(days=1)
+    await _mark_success(client_id, stream_key, cursor_date=next_day,
+                        interval_seconds=spec.interval_seconds, rows_written=0,
+                        done=next_day > date_to)
     return True
 
 
@@ -1053,7 +1081,11 @@ async def _process_finance_detailed(
     else:
         if start_rrd_id > 0:
             raise ValueError("Finance cursor has no associated period")
-        week_start, week_end = _latest_completed_week_range(date_from, date_to)
+        if checkpoint.get("initial_history"):
+            week_start = current_day
+            week_end = min(current_day + timedelta(days=30), date_to)
+        else:
+            week_start, week_end = _latest_completed_week_range(date_from, date_to)
     finance_checkpoint = {
         "finance_date_from": week_start.isoformat(),
         "finance_date_to": week_end.isoformat(),
@@ -1121,14 +1153,16 @@ async def _process_finance_detailed(
         )
         return rows > 0
 
-    next_day = date_to + timedelta(days=1)
+    next_day = (week_end if checkpoint.get("initial_history") else date_to) + timedelta(days=1)
+    # A cursor belongs to one exact window. The next window always starts at 0.
+    finance_checkpoint.update(finance_date_from=None, finance_date_to=None)
     await _mark_success(
         client_id,
         stream_key,
         cursor_date=next_day,
         interval_seconds=spec.interval_seconds,
         rows_written=rows,
-        done=True,
+        done=next_day > date_to,
         cursor_text=None,
         checkpoint_extra=finance_checkpoint,
     )
@@ -1362,13 +1396,22 @@ async def _rebuild_after_backfill_locked(
     interval_seconds = 60 * 60
     progress = await _get_progress(client_id, STREAM_REBUILD_STATE)
     checkpoint = dict(progress.checkpoint_json or _default_checkpoint(interval_seconds)) if progress else _default_checkpoint(interval_seconds)
+    initial_period = await _initial_period(client_id)
+    if initial_period and not force:
+        return False  # Do not spend Sheets quota rendering an unpublished partial workbook.
+    if checkpoint.get("last_error") and not _is_due(checkpoint):
+        return False
     if not force and (not checkpoint.get("dirty") or not _is_due(checkpoint)):
         return False
 
     builder = MasterSheetBuilder()
     try:
         nightly_window.check()
-        await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id)
+        kwargs = {}
+        if initial_period:
+            kwargs.update(date_from_override=initial_period[0], date_to_override=initial_period[1],
+                          complete_initial=True)
+        await builder.build(wb_api_key=wb_api_key, spreadsheet_id=spreadsheet_id, **kwargs)
         nightly_window.check()
     except Exception as exc:
         checkpoint["dirty"] = True
@@ -1394,7 +1437,8 @@ async def _rebuild_after_backfill_locked(
         cursor_date=None,
         checkpoint_json=next_checkpoint,
     )
-    return True
+    persisted = await _get_progress(client_id, STREAM_REBUILD_STATE)
+    return not (persisted.checkpoint_json or {}).get("dirty", True)
 
 
 async def _mark_client_backfilling_visible(client_id: int) -> None:
@@ -1431,6 +1475,10 @@ async def _mark_client_backfilling_visible(client_id: int) -> None:
 
 async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api_key: str) -> None:
     async with get_session() as session:
+        client = await session.get(ClientAccount, client_id)
+        if client is None or client.status != ClientStatus.BACKFILLING or not client.is_active:
+            return
+        initial_job = await latest_initial_job(session, client_id)
         progress_rows = (
             await session.execute(
                 select(ClientSyncProgress).where(
@@ -1443,6 +1491,10 @@ async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api
             row.stream_key
             for row in progress_rows
             if _progress_done(row)
+            and (not initial_job or initial_job.status == SyncJobStatus.COMPLETED or not initial_job.target_date_from or (
+                (row.checkpoint_json or {}).get("target_date_from") == initial_job.target_date_from.isoformat()
+                and (row.checkpoint_json or {}).get("target_date_to") == initial_job.target_date_to.isoformat()
+            ))
         }
         if set(_required_streams()) - done_keys:
             return
@@ -1467,23 +1519,27 @@ async def _finish_client_if_complete(client_id: int, spreadsheet_id: str, wb_api
         if client_sheet is not None:
             client_sheet.status = "ready"
 
-        initial_job = (
-            await session.execute(
-                select(ClientSyncJob)
-                .where(
-                    ClientSyncJob.client_id == client_id,
-                    ClientSyncJob.job_type == SyncJobType.INITIAL_BACKFILL,
-                    ClientSyncJob.status.in_((SyncJobStatus.QUEUED, SyncJobStatus.RUNNING)),
-                )
-                .order_by(ClientSyncJob.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if initial_job is not None:
+        if initial_job is not None and initial_job.status != SyncJobStatus.COMPLETED:
             initial_job.status = SyncJobStatus.COMPLETED
             initial_job.started_at = initial_job.started_at or _utc_now()
             initial_job.finished_at = _utc_now()
             initial_job.error_message = None
+
+        cabinet = await session.scalar(select(UserSheet).where(UserSheet.client_id == client_id))
+        if cabinet and cabinet.spreadsheet_id == spreadsheet_id and cabinet.is_active:
+            ready_at = _utc_now()
+            cabinet.link_available_at = ready_at
+            # Readiness and the durable outbox are committed together. Retries
+            # cannot create a second notification for the same cabinet.
+            await session.execute(insert(CabinetNotification).values(
+                cabinet_id=cabinet.id, user_id=cabinet.telegram_id,
+                cabinet_name=cabinet.cabinet_name,
+                sheet_url=cabinet.spreadsheet_url, due_at=ready_at,
+            ).on_conflict_do_update(
+                index_elements=["cabinet_id"],
+                set_={"due_at": ready_at, "sheet_url": cabinet.spreadsheet_url},
+                where=CabinetNotification.sent_at.is_(None),
+            ))
 
         logger.success(f"backfill_tick: client_id={client_id} completed all streams for {spreadsheet_id}")
 

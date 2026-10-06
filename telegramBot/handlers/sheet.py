@@ -99,7 +99,7 @@ async def cb_cabinet(call: CallbackQuery, state: FSMContext):
             [InlineKeyboardButton(text="Мои кабинеты", callback_data="my_sheet")],
         ]
         await call.message.answer(
-            f"<b>{name}</b>\nСсылка будет отправлена через 8 часов после первого ключа.{note}",
+            f"<b>{name}</b>\nГотовим таблицу: загружаем историю за 90 дней и заполняем отчёты. Ссылку пришлём по готовности.{note}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML",
         )
 

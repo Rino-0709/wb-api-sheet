@@ -13,6 +13,7 @@ from database.models import CabinetNotification
 from database.session import get_session
 from keyboards.inline import sheet_kb
 from services.worker_notifications import send_worker_notifications
+from services.backend_service import BackendService
 
 POLL_INTERVAL_SECONDS = 60
 
@@ -37,6 +38,14 @@ async def run_delayed_notifications_loop(bot: Bot) -> None:
 
 
 async def send_cabinet_notifications(bot: Bot) -> None:
+    backend = BackendService()
+    try:
+        await _send_ready_notifications(bot, backend)
+    finally:
+        await backend.stop()
+
+
+async def _send_ready_notifications(bot: Bot, backend: BackendService) -> None:
     now = datetime.now(timezone.utc)
     async with get_session() as session:
         items = list((await session.execute(
@@ -52,14 +61,19 @@ async def send_cabinet_notifications(bot: Bot) -> None:
             if item is None or item.sent_at is not None or item.due_at > now:
                 continue
             try:
+                # Also protects queued notifications created by the old 8h timer.
+                status = await backend.get_sheet_status(owner_id, item.cabinet_id)
+                if not status.success or not status.share_ready or not status.sheet_url:
+                    item.due_at = now + timedelta(minutes=1)
+                    continue
                 await bot.send_message(
                     chat_id=owner_id,
                     text=(
-                        f"<b>{escape(item.cabinet_name)}</b>\nСсылка на вашу таблицу доступна.\n"
-                        "Данные могут ещё догружаться; обновления продолжатся автоматически.\n\n"
-                        "При первом открытии: «Ручные данные» → «Установить автообновление»."
+                        f"<b>{escape(item.cabinet_name)}</b>\nВаша таблица готова.\n"
+                        "Первичная загрузка данных завершена, таблица заполнена.\n\n"
+                        "При первом открытии: «Prime seller» → «Включить таблицу»."
                     ),
-                    reply_markup=sheet_kb(item.sheet_url, cabinet_id=item.cabinet_id),
+                    reply_markup=sheet_kb(status.sheet_url, cabinet_id=item.cabinet_id),
                     parse_mode="HTML",
                 )
                 item.sent_at = now

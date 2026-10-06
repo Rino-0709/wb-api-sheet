@@ -129,6 +129,7 @@ def test_google_wait_rechecks_deadline(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_expired_rebuild_stays_dirty_for_next_night(monkeypatch):
+    monkeypatch.setattr(coordinator, "_initial_period", AsyncMock(return_value=None))
     from types import SimpleNamespace
     set_time(monkeypatch, 5, 59)
     monkeypatch.setattr(coordinator, "_get_progress", AsyncMock(return_value=SimpleNamespace(

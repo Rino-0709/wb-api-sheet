@@ -381,7 +381,7 @@ async def _do_update(cabinet_id: int, log_id: int) -> None:
 
     builder = MasterSheetBuilder()
     writer = SheetWriter(spreadsheet_id)
-    is_first_fill = not await _has_any_cached_client_data(spreadsheet_id)
+    is_first_fill = await _needs_initial_fill(client.id, spreadsheet_id)
     is_background_backfill = False
     async with get_session() as session:
         existing_client = await runtime.get_client_by_cabinet(session, cabinet_id)
@@ -609,6 +609,17 @@ async def _has_running_primary_sync_job(client_id: int) -> bool:
             )
         ).first()
     return row is not None
+
+
+async def _needs_initial_fill(client_id: int, spreadsheet_id: str) -> bool:
+    from services.initial_load import latest_initial_job
+
+    async with get_session() as session:
+        initial = await latest_initial_job(session, client_id)
+        if initial and initial.status == SyncJobStatus.COMPLETED:
+            # A genuinely empty shop can still have a completed initial load.
+            return False
+    return not await _has_any_cached_client_data(spreadsheet_id)
 
 
 async def _run_initial_fill_progressive(

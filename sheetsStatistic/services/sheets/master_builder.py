@@ -895,6 +895,8 @@ class MasterSheetBuilder:
 
         date_to_override:    "date | None" = None,
 
+        complete_initial:    bool = False,
+
     ) -> str:
 
         """
@@ -948,6 +950,13 @@ class MasterSheetBuilder:
 
             }
 
+            if complete_initial:
+                required = {"Дата", "Мои товары", "РНП по кабинету", "РНП по SKU",
+                            "РНП по склейке", "Планирование", "План/Факт"}
+                missing = required - sheet_ids.keys()
+                if missing:
+                    raise SheetRebuildUnavailableError("Initial workbook is missing sheets: " + ", ".join(sorted(missing)))
+
             await self._delete_deprecated_client_sheets(sid, sheet_ids)
             await self._delete_non_template_client_sheets(sid, sheet_ids)
             await self._hide_sheet_if_present(sid, sheet_ids, "_Технический")
@@ -955,7 +964,10 @@ class MasterSheetBuilder:
 
             # Read user-configured date range from "Дата" sheet (unless overridden)
 
-            if date_from_override or date_to_override:
+            if date_from_override and date_to_override:
+                date_from, date_to = date_from_override, date_to_override
+
+            elif date_from_override or date_to_override:
 
                 sheet_from, sheet_to = await self._read_date_config(sid)
 
@@ -1054,6 +1066,20 @@ class MasterSheetBuilder:
             fast_values_only=True,
             warehouse_names_override=shared_warehouse_names,
         )
+
+        if complete_initial:
+            # Initial publication must include every analytical tab, not just
+            # RNP store/SKU. These builders read the DB, never re-fetch WB.
+            from scripts.build_planning_sheet import main as build_planning_sheet_main
+
+            await build_planning_sheet_main(spreadsheet_id=sid, structural_refresh=True)
+            await build_plan_fact_sheet_main(
+                spreadsheet_id=sid, template_json=PLAN_FACT_TEMPLATE_JSON, structural_refresh=True,
+            )
+            await self._create_rnp_cluster_sheet(
+                sid, sheet_ids["РНП по склейке"], date_from, date_to,
+                fast_values_only=True, skip_formatting=True,
+            )
 
 
         # ── Other sheets — disabled until APIs are verified ───────────────

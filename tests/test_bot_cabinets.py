@@ -247,11 +247,20 @@ class CabinetDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.session = session
         self.patch = patch("services.delayed_notifications.get_session", session)
         self.patch.start()
+        self.backend = SimpleNamespace(
+            get_sheet_status=AsyncMock(side_effect=lambda owner, cabinet: SimpleNamespace(
+                success=True, share_ready=True,
+                sheet_url=f"https://docs.google.com/spreadsheets/d/{cabinet}/edit")),
+            stop=AsyncMock(),
+        )
+        self.backend_patch = patch("services.delayed_notifications.BackendService", return_value=self.backend)
+        self.backend_patch.start()
         self.bot = SimpleNamespace(send_message=AsyncMock())
         self.now = datetime.now(timezone.utc)
 
     async def asyncTearDown(self):
         self.patch.stop()
+        self.backend_patch.stop()
         await self.engine.dispose()
         async with self.root.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
@@ -289,6 +298,24 @@ class CabinetDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row.sent_at)
             self.assertEqual(row.attempts, 1)
             self.assertGreater(row.due_at, self.now)
+
+    async def test_old_timer_does_not_send_before_backend_readiness(self):
+        await self.add(11)
+        self.backend.get_sheet_status.side_effect = None
+        self.backend.get_sheet_status.return_value = SimpleNamespace(success=True, share_ready=False)
+        await send_cabinet_notifications(self.bot)
+        self.bot.send_message.assert_not_awaited()
+        async with self.session() as db:
+            row = await db.get(CabinetNotification, 1)
+            self.assertIsNone(row.sent_at)
+            self.assertGreater(row.due_at, self.now)
+
+    async def test_backend_unavailable_never_sends_saved_url(self):
+        await self.add(11)
+        self.backend.get_sheet_status.side_effect = RuntimeError("backend unavailable")
+        await send_cabinet_notifications(self.bot)
+        self.bot.send_message.assert_not_awaited()
+        self.backend.stop.assert_awaited_once()
 
 
 if __name__ == "__main__":

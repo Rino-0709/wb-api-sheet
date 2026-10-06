@@ -378,6 +378,10 @@ class SchedulerBudgetTests(unittest.IsolatedAsyncioTestCase):
     async def test_rebuild_does_not_hold_collection_and_keeps_dirty_generation(self):
         created = await self.create()
         client_id = (await coordinator._load_client_state(created.cabinet_id))[0]
+        async with self.session() as db:
+            job = await coordinator.latest_initial_job(db, client_id)
+            job.status = coordinator.SyncJobStatus.COMPLETED
+            (await db.get(ClientAccount, client_id)).status = ClientStatus.ACTIVE
         key = coordinator.STREAM_REBUILD_STATE
         await coordinator._set_progress(client_id=client_id, stream_key=key, cursor_date=None,
             checkpoint_json={"dirty": True, "generation": 1})

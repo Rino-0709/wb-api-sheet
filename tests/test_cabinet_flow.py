@@ -99,7 +99,7 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
             cabinets = (await db.execute(select(UserSheet))).scalars().all()
             self.assertEqual(len({c.client_id for c in cabinets}), 2)
             notes = (await db.execute(select(CabinetNotification))).scalars().all()
-            self.assertEqual(len(notes), 2)
+            self.assertEqual(len(notes), 0)  # Enqueued only after the workbook is ready.
             runtime = ClientRuntimeService()
             await runtime.upsert_progress(db, client_id=cabinets[0].client_id, stream_key="backfill_funnel", cursor_int=12)
             await runtime.upsert_progress(db, client_id=cabinets[1].client_id, stream_key="backfill_funnel", cursor_int=2)
@@ -140,22 +140,21 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
         async with self.session() as db:
             self.assertEqual(list((await db.execute(select(UserSheet))).scalars()), [])
 
-    async def test_timer_is_eight_hours_not_funnel_and_rotation_preserves_it(self):
+    async def test_elapsed_time_and_rotation_do_not_publish_an_incomplete_workbook(self):
         a = await self.create()
         self.assertEqual(a.sheet_url, "")
-        self.assertEqual(a.link_available_at, self.now + timedelta(hours=8))
+        self.assertIsNone(a.link_available_at)
         self.now += timedelta(hours=7, minutes=59)
         self.assertFalse((await sheets.get_sheet_status(101, a.cabinet_id)).share_ready)
         updated = await self.create(cabinet_id=a.cabinet_id, key="key-new")
         self.assertEqual(updated.link_available_at, a.link_available_at)
         self.now += timedelta(minutes=1)
         status = await sheets.get_sheet_status(101, a.cabinet_id)
-        self.assertTrue(status.share_ready)
-        self.assertTrue(status.sheet_url)
+        self.assertFalse(status.share_ready)
+        self.assertFalse(status.sheet_url)
         async with self.session() as db:
             notes = (await db.execute(select(CabinetNotification))).scalars().all()
-            self.assertEqual(len(notes), 1)
-            self.assertEqual(notes[0].due_at, a.link_available_at)
+            self.assertEqual(len(notes), 0)
 
     async def test_owner_lookup_requires_selection_with_multiple_cabinets(self):
         await self.create()
@@ -168,6 +167,10 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
         await self.create()
         await self.create(sid="seller_b")
         other = await self.create(owner=999, sid="seller_c")
+        async with self.session() as db:
+            for cabinet in (await db.scalars(select(UserSheet))).all():
+                db.add(CabinetNotification(cabinet_id=cabinet.id, user_id=cabinet.telegram_id,
+                    cabinet_name=cabinet.cabinet_name, sheet_url=cabinet.spreadsheet_url, due_at=self.now))
         await sheets.delete_account(sheets.DeleteAccountRequest(user_id=101, service_mode="free_rnp"))
         async with self.session() as db:
             self.assertEqual([c.id for c in (await db.execute(select(UserSheet))).scalars()], [other.cabinet_id])
@@ -259,7 +262,7 @@ class CabinetFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.wb_api_key_encrypted, original)
             self.assertEqual(row.telegram_id, 101)
             self.assertEqual(len((await db.scalars(select(ClientAccount))).all()), 1)
-            self.assertEqual(len((await db.scalars(select(CabinetNotification))).all()), 1)
+            self.assertEqual(len((await db.scalars(select(CabinetNotification))).all()), 0)
         # A different seller remains available to the other owner.
         await self.create(owner=202, sid="seller_b")
 

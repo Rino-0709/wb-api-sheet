@@ -92,18 +92,21 @@ Implementation contract
   Finance does not replay HTTP responses. It paginates until an empty success
   (WB 204 or empty array), regardless of token type. Every page is upserted by
   spreadsheet/rrdId before continuing; absent rows are never deleted.
-  Each stream collection requests weekly for the seven completed days ending
-  yesterday (MSK). One page per step keeps other streams responsive; rrdId and
+  Nightly/legacy collection requests weekly for seven completed days. New initial
+  jobs use their persisted 90-day purchase window, split into <=31-day windows.
+  One page per step keeps other streams responsive; rrdId and
   the original period persist across retries and nightly requeueing. The service
   interval is 60 seconds; legacy Basic still waits 12 hours, never bypassing it.
   Old done/possibly_incomplete snapshots are reopened for the same period,
   starting at zero because the legacy cursor was discarded. Upserts are safe.
   Full finance sync/CLI drains <=31-day windows and resumes logs scoped to the
   exact sheet, dates and daily/weekly kind. Partial failure is not success.
-  This does not automatically expand the scheduler's collection to 90 days.
+  Existing cabinets are not automatically expanded to 90 days.
 - Completed stream journals are removed. They are data, never rate-limit state.
 - Pending stream period, cursor and journal survive nightly requeueing.
-- Funnel initial load covers 30 completed days; nightly refresh covers 14,
+- New initial jobs cover 90 completed days before subscription activation (MSK),
+  or first key receipt for free/admin onboarding. Targets stay fixed across retries.
+  Funnel initial load covers those 90 days; nightly refresh covers 14,
   newest first, two days per request. Seven requests need six pauses: 30 minutes
   each in legacy Basic mode, 20 seconds each with service traffic. These are
   protocol floors, NOT completion time estimates; pagination/ticks add latency.
@@ -114,7 +117,9 @@ Implementation contract
   A deferred request releases the stream instead of sleeping for its quota.
   Service mode checks due streams every 10 seconds (legacy: 60 seconds).
   Existing next_allowed_at values are NEVER shortened on rollout/restart.
-  Google rebuild frequency, night window and enabled streams are unchanged.
+  Nightly rebuild frequency, night window and enabled streams are unchanged.
+  Unpublished new initial workbooks skip hourly partial rendering and are fully
+  rendered only when all required streams finish their exact target period.
 - Reduced raw orders are a one-shot latest-day metadata snapshot per collection,
   not a 30-day historical queue. Sales and paid storage streams are disabled.
 - Stock create, status and download are independent buckets; a completed stage
@@ -129,9 +134,11 @@ Implementation contract
   Partial rebuilds stay dirty; cursors/page journals/quotas are not reset.
 - Default batch slots: collection 00:30-01:50, rebuild 04:30-05:50. More groups
   reuse these slots instead of moving into daytime. Capacity is not guaranteed.
-- Eight hours controls link delivery ONLY. It cannot guarantee every stream is
-  complete: funnel needs extra slots above 1000 products; ads above 50 campaigns;
-  finance needs a slot per page plus exhaustion confirmation; feedbacks require two calls/SKU.
+- Link release requires completed initial streams AND a successful workbook build.
+  No eight-hour timer. Ready timestamp and unique notification are committed together;
+  the bot checks status before delivery, including legacy timer notifications.
+  Ads paginate campaigns across <=31-day windows; finance confirms exhaustion of
+  every window before advancing. No quotas/deadlines are reset.
 - seller-info verification for a NEW token may have to wait up to 24 hours if
   that seller's slot was already used. Never bypass identity verification.
 - This project cannot reserve quota used by other applications of the seller.

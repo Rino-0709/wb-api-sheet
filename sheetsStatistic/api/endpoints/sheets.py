@@ -60,6 +60,7 @@ from database.models import (
 )
 from database.session import get_session
 from services.runtime_state import ClientRuntimeService
+from services.initial_load import latest_initial_job, purchase_window, sheet_link_ready
 from services.scheduler import add_user_job, remove_user_job
 from services.sheets.drive import DriveService
 from services.sheets.master_builder import MasterSheetBuilder
@@ -167,9 +168,7 @@ async def _is_sheet_share_ready(
     client_sheet: ClientSpreadsheet | None,
     user_sheet: UserSheet | None,
 ) -> bool:
-    if user_sheet is None or not user_sheet.spreadsheet_id or not user_sheet.link_available_at:
-        return False
-    return utc_now() >= user_sheet.link_available_at
+    return await sheet_link_ready(session, user_sheet, utc_now())
 
 
 
@@ -218,7 +217,7 @@ class CreateSheetRequest(BaseModel):
 class CreateSheetResponse(BaseModel):
     cabinet_id: int
     cabinet_name: str
-    link_available_at: datetime
+    link_available_at: datetime | None
     sheet_url: str
     spreadsheet_id: str
     existing_sheet: bool = False
@@ -430,7 +429,7 @@ class ManualInputLoadResponse(BaseModel):
 async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
     """
     Provision a named cabinet, or rotate a selected cabinet's verified WB key.
-    The persisted eight-hour deadline controls both menu access and bot delivery.
+    Release the link only after the fixed initial window and workbook are ready.
     """
     telegram_id = body.user_id
     received_at = body.key_received_at or utc_now()
@@ -489,7 +488,7 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             existing = registered
             if existing is not None:
                 # A retried add must not silently rotate an existing cabinet's key.
-                return _created_response(existing, existing_sheet=True)
+                return await _created_response(session, existing, existing_sheet=True)
         if existing is not None:
             await mutations.enter_async_context(pause_client_tasks(existing.id))
             client = await runtime.ensure_cabinet_client(session, cabinet_id=existing.id)
@@ -497,6 +496,7 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
                 update(ClientSyncJob).where(
                     ClientSyncJob.client_id == client.id,
                     ClientSyncJob.status == SyncJobStatus.RUNNING,
+                    ClientSyncJob.job_type != SyncJobType.INITIAL_BACKFILL,
                 ).values(status=SyncJobStatus.CANCELED, finished_at=utc_now(), error_message="Key replaced")
             )
             await session.execute(
@@ -508,12 +508,18 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             existing.wb_api_key_encrypted = body.wb_api_key_encrypted
             existing.is_active = True
             # Resume existing checkpoints, including their WB rate-limit deadlines.
-            from services.backfill_coordinator import _required_streams
+            from services.backfill_coordinator import _required_streams, _progress_done
             progress = (await session.execute(
                 select(ClientSyncProgress).where(ClientSyncProgress.client_id == client.id)
             )).scalars().all()
-            done = {p.stream_key for p in progress if (p.checkpoint_json or {}).get("status") == "done"}
-            client.status = ClientStatus.ACTIVE if set(_required_streams()) <= done else ClientStatus.BACKFILLING
+            done = {p.stream_key for p in progress if _progress_done(p)}
+            initial_job = await latest_initial_job(session, client.id)
+            initially_ready = initial_job is None or initial_job.status == SyncJobStatus.COMPLETED
+            client.status = ClientStatus.ACTIVE if initially_ready and set(_required_streams()) <= done else ClientStatus.BACKFILLING
+            if initial_job is not None and not initially_ready:
+                initial_job.status = SyncJobStatus.QUEUED
+                initial_job.finished_at = None
+                initial_job.error_message = None
             await runtime.upsert_client_secret(
                 session, client_id=client.id, secret_type=SecretType.WB_API_KEY,
                 encrypted_value=body.wb_api_key_encrypted,
@@ -528,6 +534,7 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             name = _clean_title_part(body.cabinet_name)
             if not name:
                 raise HTTPException(400, "Введите название кабинета")
+            initial_from, initial_to = await purchase_window(session, telegram_id, received_at)
             worker = await runtime.ensure_worker(session)
             client = ClientAccount(
                 platform=ClientPlatform.TELEGRAM,
@@ -540,7 +547,7 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             await session.flush()
             cabinet = UserSheet(
                 telegram_id=telegram_id, cabinet_name=name, seller_sid=seller_sid,
-                client_id=client.id, link_available_at=received_at + timedelta(hours=8),
+                client_id=client.id, link_available_at=None,
                 wb_api_key_encrypted=body.wb_api_key_encrypted, is_active=True,
                 update_offset_minutes=0,
             )
@@ -555,7 +562,7 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
                     template_spreadsheet_id=template_id,
                     new_title=f"Prime Seller WB StatisticRNP - {name}",
                 )
-                await drive.prepare_client_copy(spreadsheet_id)
+                await drive.prepare_client_copy(spreadsheet_id, analytics_start_date=initial_from)
                 builder = MasterSheetBuilder()
                 await apply_prototype_tab_layout(builder._svc, spreadsheet_id)
                 sheet_url = await drive.make_public_view(spreadsheet_id)
@@ -586,12 +593,9 @@ async def create_sheet(body: CreateSheetRequest) -> CreateSheetResponse:
             await runtime.create_sync_job(
                 session, client_id=client.id, worker_id=client.worker_id,
                 job_type=SyncJobType.INITIAL_BACKFILL, status=SyncJobStatus.QUEUED,
+                target_date_from=initial_from, target_date_to=initial_to,
             )
-            session.add(CabinetNotification(
-                cabinet_id=cabinet.id, user_id=telegram_id, cabinet_name=name,
-                sheet_url=sheet_url, due_at=cabinet.link_available_at,
-            ))
-        response = _created_response(cabinet, existing_sheet=existing is not None)
+        response = await _created_response(session, cabinet, existing_sheet=existing is not None)
         cabinet_id = cabinet.id
     # Jobs must see committed credentials and checkpoints.
     await add_user_job(cabinet_id)
@@ -623,8 +627,8 @@ async def _owned_cabinet(session, telegram_id: int, cabinet_id: int | None):
     return cabinets[0]
 
 
-def _created_response(cabinet, *, existing_sheet: bool):
-    available = cabinet.link_available_at and utc_now() >= cabinet.link_available_at
+async def _created_response(session, cabinet, *, existing_sheet: bool):
+    available = await sheet_link_ready(session, cabinet, utc_now())
     return CreateSheetResponse(
         cabinet_id=cabinet.id, cabinet_name=cabinet.cabinet_name,
         link_available_at=cabinet.link_available_at,
