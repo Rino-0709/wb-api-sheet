@@ -65,9 +65,9 @@ def at(requests, row, col):
 
 def test_percentage_scales_and_cpc():
     assert row_formats("РНП по SKU")[18] == PERCENT
-    assert row_formats("РНП по склейке")[228] == PERCENT_POINTS
+    assert row_formats("РНП по склейке")[78] == PERCENT_POINTS
     assert row_formats("РНП по кабинету")[12] == PERCENT_POINTS
-    for title, row in [("РНП по SKU", 47), ("РНП по склейке", 245), ("РНП по кабинету", 24)]:
+    for title, row in [("РНП по SKU", 47), ("РНП по склейке", 95), ("РНП по кабинету", 24)]:
         assert row_formats(title)[row] == CPC
 
 

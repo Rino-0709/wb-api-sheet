@@ -7,6 +7,7 @@ import pytest
 from googleapiclient.model import JsonModel
 
 from services.sheets import cluster_formula_cache, rnp_cluster_builder
+from services.sheets.cluster_label_layout import TEMPLATE_ANCHORS
 from services.sheets.value_batches import MAX_VALUE_PAYLOAD_BYTES, build_value_batches
 
 
@@ -41,7 +42,10 @@ class FakeSheets:
         return FakeRequest()
 
     def batch_get(self, **kwargs):
-        return FakeRequest({"valueRanges": [{"values": []} for _ in kwargs["ranges"]]})
+        labels = [[TEMPLATE_ANCHORS.get(row, "")] for row in range(6, 138)]
+        return FakeRequest({"valueRanges": [
+            {"values": labels if item.endswith("!A6:A137") else []} for item in kwargs["ranges"]
+        ]})
 
     def update_values(self, **kwargs):
         def execute():
@@ -84,9 +88,9 @@ def test_real_90_day_matrix_stays_bounded_and_unchanged(monkeypatch, no_external
         date(2026, 7, 8), date(2026, 10, 5), fast_values_only=fast, skip_formatting=True,
     ))
     matrix_data, matrix_batches = plans[0]
-    # This was previously two requests of ~7 MB and ~34.5 MB.
-    assert sum(len(row) for item in matrix_data for row in item["values"]) == 62_727
-    assert len(matrix_batches) == 24
+    # Removed detail rows are no longer generated or sent to Google.
+    assert sum(len(row) for item in matrix_data for row in item["values"]) == 13_596
+    assert len(matrix_batches) < 24
     for original, batches in plans:
         assert [cell for item in original for row in item["values"] for cell in row] == [
             cell for body in batches for item in body["data"] for row in item["values"] for cell in row

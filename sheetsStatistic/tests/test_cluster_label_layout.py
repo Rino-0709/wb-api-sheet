@@ -46,13 +46,13 @@ def test_actual_layout_and_label_payload_exclude_static_headers():
 
 def test_shifted_detail_range_is_rejected():
     scope, _ = layout()
-    scope["detail_ranges"]["frozen_cost_stock"] = (347, 376)
+    scope["detail_ranges"]["organic_qty"] = (8, 37)
     with pytest.raises(ValueError):
         validate_label_layout(scope["entries"], scope["detail_ranges"])
 
 
 def test_static_label_inside_detail_range_is_rejected():
     scope, _ = layout()
-    scope["entries"][348 - 6]["label"] = "Static metric"
+    scope["entries"][9 - 6]["label"] = "Static metric"
     with pytest.raises(ValueError):
         validate_label_layout(scope["entries"], scope["detail_ranges"])
