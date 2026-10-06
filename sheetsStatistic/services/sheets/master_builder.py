@@ -2218,13 +2218,13 @@ class MasterSheetBuilder:
         # C2:E2 ("График"/"Итого:"/"1 заказ:") and B3 are part of the
         # template header — never touched by the rebuild.
 
-        # ── Warehouses A58:A78 ─────────────────────────────────────────────
+        # ── Warehouses A58:A77 ─────────────────────────────────────────────
         # Rules:
-        #   * Once a warehouse appears in this 21-slot block, its label is
+        #   * Once a warehouse appears in this 20-slot block, its label is
         #     never removed — even if it stops being used. Doing so would
         #     break historical data displayed in that row.
         #   * New warehouses are added to free slots (empty cells).
-        #   * If the active set has > 21 names, only the first 21 are kept.
+        #   * If the active set has > 20 names, only the first 20 are kept.
         #   * Active rows are sorted descending by stock count of the last
         #     day of the period; deactivated warehouses (still present but
         #     with no current stock) drop to the end.
@@ -2295,11 +2295,12 @@ class MasterSheetBuilder:
             + [[""] for _ in range(20 - len(merged_warehouse_names))]
         )
         warehouse_names = merged_warehouse_names
-        if not fast_values_only:
-            value_updates.append({
-                "range": "'РНП по кабинету'!A58:A77",
-                "values": warehouse_label_values,
-            })
+        # Labels are dynamic data, not template styling: keep them aligned with
+        # the newly sorted stock rows even during the initial/fast refresh.
+        value_updates.append({
+            "range": "'РНП по кабинету'!A58:A77",
+            "values": warehouse_label_values,
+        })
 
         # Use direct values instead of formulas linked to B3.
         # This keeps the whole sheet consistent while the async rebuild is running:

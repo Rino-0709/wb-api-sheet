@@ -147,7 +147,9 @@ def data_sources(monkeypatch):
                 cart_count=count * 20, open_count=count * 100, buyout_count=count * 4,
                 buyout_sum=count * 320, ad_spend=count * 10, has_ad_data=True,
                 avg_price_before=100, avg_price_after=80, buyout_pct=40, spp_pct=20,
-                warehouse_named_qty={"Казань": count * 5}, fbs_qty=count * 2,
+                warehouse_total_qty=count * 5,
+                warehouse_named_qty={"Казань": count * 3, "Новый склад WB": count * 2},
+                fbs_qty=count * 2,
                 warehouse_to_customer_qty=count, warehouse_return_qty=count,
             )
         return result
@@ -198,6 +200,17 @@ def test_fast_totals_survive_removing_their_detail_rows(no_external_io, data_sou
                    for body in service.writes for item in body['data'])
 
 
+@pytest.mark.parametrize("fast", [False, True])
+def test_wb_stock_includes_unlisted_warehouses_but_not_fbs(no_external_io, data_sources, fast):
+    service = CompactSheets()
+    build(no_external_io, service, fast=fast)
+    assert service.cells[107, 5] == 10  # Six in Kazan, four in a new warehouse.
+    assert service.cells[106, 5] == 4   # FBS is a separate metric.
+    service.group = "B"
+    build(no_external_io, service, fast=fast)
+    assert service.cells[107, 5] == 5
+
+
 def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_external_io, data_sources):
     service = CompactSheets()
     service.count = 30
@@ -228,6 +241,35 @@ def test_switch_and_deselect_clear_old_details_without_rebuilding_layout(no_exte
     assert not service.structure_writes
     for row in [6, 7, 8, 9, 38, 39, 40, 41, 42, 71, 73, 74, 90, 104, 105, 113, 114, 115, 117, 118, 119, 122, 123, 139, 141]:
         assert service.cells[row, 5] == "", row
+
+
+@pytest.mark.parametrize("first_fast", [False, True])
+def test_marketing_plan_changes_do_not_rewrite_shared_formulas(no_external_io, data_sources, monkeypatch, first_fast):
+    other_budget = 62
+
+    async def planning(*args):
+        return {}, {f"{nm}|barcode:{nm}": {
+            "day_08": 2, "avg_check": 100, "buyout_pct": .5,
+            "internal_ads": other_budget if nm == 100 else 31,
+        } for nm in (1, 2, 100)}
+
+    monkeypatch.setattr("scripts.build_planning_sheet.load_or_build_planning_snapshot", planning)
+    service = CompactSheets()
+    build(no_external_io, service, fast=first_fast)
+    assert service.cells[129, 5] == 1 and service.cells[130, 5] == 2
+    service.group = "B"
+    for budget in (62, 93):
+        other_budget = budget
+        build(no_external_io, service, fast=True)
+        assert service.cells[129, 5] == budget / 31
+        assert service.cells[130, 5] == budget / 31
+        assert not any(item['range'] == "'РНП по склейке'!E6:E141"
+                       for body in service.writes for item in body['data'])
+    # An explicit full refresh must still reinstall the matrix.
+    build(no_external_io, service, fast=False)
+    assert service.cells[129, 5] == 3 and service.cells[130, 5] == 3
+    assert any(item['range'] == "'РНП по склейке'!E6:E141"
+               for body in service.writes for item in body['data'])
 
 
 @pytest.mark.parametrize("fast", [False, True])

@@ -346,14 +346,6 @@ async def create_rnp_cluster_sheet(
 
     add_row("wb_stock", "Остаток на складах WB (шт)")
 
-    warehouse_names = [
-
-        "Электросталь", "Казань", "Котовск", "Краснодар", "Новосемейкино",
-
-        "Новосибирск", "СПБ Шушары", "Коледино", "Подольск", "Воронеж",
-
-    ]
-
     add_row("blank_oos", "", row_type="blank")
 
     add_row("moving_total", "Еще катается (шт)")
@@ -1186,12 +1178,10 @@ async def create_rnp_cluster_sheet(
                     formula = '=IF($A$1="";"";' + "+".join(f'N({term})' for term in terms) + ")"
                 elif key == "total_marketing":
                     formula = f'=IF(OR({col}{row_by_key["external_marketing"]}="-";{col}{row_by_key["ad_spend"]}="-");"-";N({col}{row_by_key["external_marketing"]})+N({col}{row_by_key["ad_spend"]}))'
-                elif key == "marketing_pct":
-                    value = planning_marketing_pct_by_day.get(spec["date"].isoformat())
-                    formula = '="-"' if value is None else f'={value}'
-                elif key == "should_spend":
-                    value = planning_marketing_amount_by_day.get(spec["date"].isoformat())
-                    formula = '="-"' if value is None else f'={value}'
+                elif key in {"marketing_pct", "should_spend"}:
+                    # Group-specific plan values belong in overrides, not the
+                    # shared formula signature used when switching groups.
+                    formula = '="-"'
                 elif key == "marketing_diff":
                     formula = f'=IF(OR({col}{row_by_key["should_spend"]}="-";{col}{row_by_key["total_marketing"]}="-");"-";{col}{row_by_key["should_spend"]}-{col}{row_by_key["total_marketing"]})'
                 elif key == "avg_profit_per_sale":
@@ -2085,9 +2075,9 @@ async def create_rnp_cluster_sheet(
         _set_summary_value("roi_day", col_idx, average_cost(
             [row[0] for row in roi_day_values if row]
         ) if selected_group else "")
-        _set_summary_value("wb_stock", col_idx, sum(
-            day_metrics.warehouse_named_qty.get(name, 0) for name in warehouse_names
-        ) if selected_group else "")
+        # The WB total includes every warehouse, not just the former detail rows.
+        _set_summary_value("wb_stock", col_idx,
+                           day_metrics.warehouse_total_qty if selected_group else "")
         if selected_group and not fast_values_only:
             for key in ("organic_qty", "organic_rub"):
                 first, last = detail_ranges[key]
@@ -2426,8 +2416,8 @@ async def create_rnp_cluster_sheet(
 
     cd_data: list[dict[str, Any]] = []
     spark_data: list[dict[str, Any]] = []
-    marketing_pct_fast_data: list[dict[str, Any]] = []
-    should_spend_fast_data: list[dict[str, Any]] = []
+    marketing_pct_data: list[dict[str, Any]] = []
+    should_spend_data: list[dict[str, Any]] = []
 
     avg_like_rows = {row_by_key[key] for key in avg_like_keys}
     d_only_average_rows = {row_by_key[key] for key in (
@@ -2508,7 +2498,7 @@ async def create_rnp_cluster_sheet(
             "values": [["", ""]],
         })
 
-    if fast_values_only and day_segments:
+    if day_segments:
         marketing_pct_row_num = row_by_key["marketing_pct"]
         should_spend_row_num = row_by_key["should_spend"]
         for seg_start_idx, seg_end_idx in day_segments:
@@ -2522,7 +2512,7 @@ async def create_rnp_cluster_sheet(
                 )
                 for col_idx in range(seg_start_idx, seg_end_idx + 1)
             ]]
-            marketing_pct_fast_data.append({
+            marketing_pct_data.append({
                 "range": f"'РНП по склейке'!{seg_start_col}{marketing_pct_row_num}:{seg_end_col}{marketing_pct_row_num}",
                 "values": seg_values,
             })
@@ -2534,7 +2524,7 @@ async def create_rnp_cluster_sheet(
                 )
                 for col_idx in range(seg_start_idx, seg_end_idx + 1)
             ]]
-            should_spend_fast_data.append({
+            should_spend_data.append({
                 "range": f"'РНП по склейке'!{seg_start_col}{should_spend_row_num}:{seg_end_col}{should_spend_row_num}",
                 "values": should_spend_values,
             })
@@ -2665,8 +2655,8 @@ async def create_rnp_cluster_sheet(
             + raw_override_data
             + formula_override_data
             + spark_data
-            + marketing_pct_fast_data
-            + should_spend_fast_data
+            + marketing_pct_data
+            + should_spend_data
             + detail_label_data
             + section_blank_data
             + week_formula_data
@@ -2695,6 +2685,8 @@ async def create_rnp_cluster_sheet(
         + raw_override_data
         + formula_override_data
         + spark_data
+        + marketing_pct_data
+        + should_spend_data
         + detail_label_data
         + section_blank_data
         + week_formula_data
