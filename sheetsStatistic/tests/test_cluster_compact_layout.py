@@ -194,6 +194,8 @@ def test_fast_totals_survive_removing_their_detail_rows(no_external_io, data_sou
     assert service.cells[9, 1] == "vendor1" and service.cells[42, 1] == "vendor1"
     assert service.cells[10, 1] == "vendor2" and service.cells[43, 1] == "vendor2"
     assert service.cells[108, 5] == ""
+    assert not any(item['range'] == "'_Технический'!D4"
+                   for body in service.writes for item in body['data'])
 
 
 def test_full_build_keeps_manual_formulas_without_deleted_cell_references(no_external_io, data_sources):

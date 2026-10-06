@@ -801,7 +801,7 @@ async def create_rnp_cluster_sheet(
     #   A4:A...   — UNIQUE list of group ids
     #   B4:B33    — vendor codes of the currently selected cluster (TEXTJOIN source for A3)
     #   C4:C33    — nm_ids of the currently selected cluster
-    #   D4:D33    — cost prices of the currently selected cluster
+    # D4:D33 is a legacy helper; compact costs are calculated on the backend.
     # Bounds match the project rule: "no more than 30 articles per cluster".
     TECH_SHEET = "_Технический"
     TECH_VENDOR_RANGE = f"'{TECH_SHEET}'!$B$4:$B$33"
@@ -825,12 +825,6 @@ async def create_rnp_cluster_sheet(
             "range": f"'{TECH_SHEET}'!C4",
             "values": [[
                 '=IF(TO_TEXT(\'РНП по склейке\'!$A$1)="";"";ARRAY_CONSTRAIN(MAP(B4:B33;LAMBDA(v;IF(v="";"";IFERROR(INDEX(FILTER(\'Мои товары\'!$H$4:$H;\'Мои товары\'!$M$4:$M=v;((TO_TEXT(\'Мои товары\'!$E$4:$E)=TO_TEXT(\'РНП по склейке\'!$A$1))+(TO_TEXT(\'Мои товары\'!$F$4:$F)=TO_TEXT(\'РНП по склейке\'!$A$1))+(TO_TEXT(\'Мои товары\'!$G$4:$G)=TO_TEXT(\'РНП по склейке\'!$A$1)))>0;\'Мои товары\'!$P$4:$P=TRUE);1);""))));30;1))'
-            ]],
-        },
-        {
-            "range": f"'{TECH_SHEET}'!D4",
-            "values": [[
-                '=IF(TO_TEXT(\'РНП по склейке\'!$A$1)="";"";ARRAY_CONSTRAIN(MAP(B4:B33;LAMBDA(v;IF(v="";"";IFERROR(AVERAGE(FILTER(\'Мои товары\'!$O$4:$O;\'Мои товары\'!$M$4:$M=v;\'Мои товары\'!$O$4:$O<>""));""))));30;1))'
             ]],
         },
     ]
