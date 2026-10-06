@@ -3,6 +3,38 @@
 Confirmed 2026-09-11: `193.109.69.88`, Ubuntu 24.04, hostname `vm-v3-nano`.
 The authoritative project is `C:\WbStatisticRnp`, not legacy copies.
 
+## Cabinet deletion wording (2026-10-06)
+
+At 09:36 UTC release `bf4610b` updated only `handlers/sheet.py` in the client
+bot. Removed the requested re-creation sentence from the confirmation and the
+other-cabinets sentence from the success message, without changing any other
+message text or deletion logic. Success now includes a main-menu button using
+the existing `back_to_main` callback, which shows the welcome screen. Previously
+sent Telegram messages are not rewritten.
+
+Guarded rollout: `deploy_initial_history.py bot --rollout cabinet-copy --release
+bf4610b --apply`. Preflight matched `a009f33`; backup:
+`/root/wbstatistic-releases/cabinet-copy-bot-bf4610b-20261006T093610Z`.
+Only the client bot restarted. Environment, other bots/tunnel PIDs, worker,
+web API and PostgreSQL were unchanged. DB/API/getMe checks passed; the bot is
+active with no automatic restarts and no new errors in its application log.
+
+Read-only verification of the user's earlier BrandMart deletion:
+
+- Old cabinet `2` and client `4` are absent, including secrets, jobs, progress,
+  workbook link, notifications, update logs and daily digest.
+- All 15 tables with `spreadsheet_id` have zero rows for the deleted workbook.
+- The worker logged Drive deletion at 12:26:41 MSK and the delete endpoint
+  returned 200. An independent Drive metadata GET returns 404.
+- The other five cabinets remain active with their owner profiles and keys.
+- No deletion was repeated, no WB requests were made by this verification,
+  and no quotas or production DB records were changed. Fresh onboarding has
+  not been exercised by this check.
+
+Tests: bot suite 31 passed (22 subtests), backend suite 329 passed / 3 skipped;
+compile and diff checks passed. Tests assert the exact confirmation/success text,
+button callback, welcome-screen navigation and rejection of repeated deletion.
+
 ## Single-cabinet deletion rollout (2026-10-06)
 
 At 08:25-08:26 UTC release `a009f33` added a per-cabinet delete button with an
