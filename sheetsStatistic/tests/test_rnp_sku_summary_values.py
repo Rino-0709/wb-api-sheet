@@ -4,6 +4,9 @@ import os
 import sys
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT))
@@ -82,7 +85,7 @@ def test_special_rows_69_95_and_c_only_rows_keep_current_display_rules() -> None
 
 def test_conversion_summary_ignores_gaps_and_falls_back_to_zero() -> None:
     builder = RnpSkuBuilder()
-    _, _, d_cell = builder._summary_celldata_for_row(
+    _, c_cell, d_cell = builder._summary_celldata_for_row(
         r=18,
         last_col_letter="H",
         columns=_columns(),
@@ -90,9 +93,73 @@ def test_conversion_summary_ignores_gaps_and_falls_back_to_zero() -> None:
     )
 
     formula = d_cell["userEnteredValue"]["formulaValue"]
+    assert c_cell == {}
+    assert "AVERAGE(FILTER(" in formula
+    assert "SUMPRODUCT" not in formula
     assert "ISNUMBER(E18:H18)" in formula
     assert 'E$5:H$5<>"неделя"' in formula
     assert formula.endswith(";0)")
+
+
+@pytest.mark.parametrize("row", [18, 19, 27, 28, 30, 44, 45, 46, 47, 48, 49, 57, 58, 59, 61, 65, 95])
+def test_nonadditive_summaries_keep_total_blank_in_both_paths(row):
+    builder = RnpSkuBuilder()
+    _, c_raw, d_raw = builder._summary_celldata_for_row(row, "H", _columns(), [0, "-", 9999, .2])
+    assert c_raw == {}
+    assert d_raw == {"userEnteredValue": {"numberValue": .1}}
+    _, c_formula, d_formula = builder._summary_celldata_for_row(row, "H", _columns(), ["=0", "-", 9999, .2])
+    assert c_formula == {}
+    formula = d_formula["userEnteredValue"]["formulaValue"]
+    assert f'AVERAGE(FILTER(E{row}:H{row};E$5:H$5<>"неделя";ISNUMBER(E{row}:H{row})))' in formula
+    assert "SUMPRODUCT" not in formula
+
+
+@pytest.mark.parametrize("row,empty_total,empty_average", [(18, "", 0), (19, "", 0), (69, 0, 0), (95, "", 0), (44, "", "-"), (112, "-", "-")])
+def test_empty_summary_policies_are_consistent(row, empty_total, empty_average):
+    builder = RnpSkuBuilder()
+    _, c, d = builder._summary_celldata_for_row(row, "H", _columns(), ["-", "", 9999, ""])
+    assert c == builder._summary_scalar_cell(empty_total)
+    assert d == builder._summary_scalar_cell(empty_average)
+    _, c, d = builder._summary_celldata_for_row(row, "H", _columns(), ['="-"', "", 9999, ""])
+    formula = d["userEnteredValue"]["formulaValue"]
+    assert formula.endswith(';0)' if empty_average == 0 else ';"-")')
+    if empty_total == "":
+        assert c == {}
+
+
+def test_additive_summary_filters_text_before_aggregation():
+    builder = RnpSkuBuilder()
+    _, c, d = builder._summary_celldata_for_row(112, "H", _columns(), ["=10", "-", 9999, 0])
+    assert c["userEnteredValue"]["formulaValue"] == '=IFERROR(SUM(FILTER(E112:H112;E$5:H$5<>"неделя";ISNUMBER(E112:H112)));"-")'
+    assert d["userEnteredValue"]["formulaValue"] == '=IFERROR(AVERAGE(FILTER(E112:H112;E$5:H$5<>"неделя";ISNUMBER(E112:H112)));"-")'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_col", ["H", "DK"])
+async def test_standalone_rewrite_and_matrix_share_the_same_summary_formulas(last_col):
+    from tests.test_value_batches import written_cells
+
+    builder = RnpSkuBuilder()
+    writes = []
+
+    def batch_update(**kwargs):
+        writes.extend(kwargs["body"]["data"])
+        return SimpleNamespace(execute=lambda: {})
+
+    values = SimpleNamespace(batchUpdate=batch_update,
+                             batchClear=lambda **kwargs: SimpleNamespace(execute=lambda: {}))
+    builder._svc = SimpleNamespace(spreadsheets=lambda: SimpleNamespace(values=lambda: values))
+
+    async def run_sync(callback):
+        return callback()
+
+    builder._run_sync = run_sync
+    await builder._rewrite_summary_formulas("test", last_col)
+    cells = {(row, col): value for _, row, col, value in written_cells(writes)}
+    for row in range(6, 127):
+        matrix_cells = builder._summary_celldata_for_row(row, last_col, _columns(), ['="-"', "", 9999, ""])
+        for col, cell in enumerate(matrix_cells, 2):
+            assert cells[row, col] == cell.get("userEnteredValue", {}).get("formulaValue", "")
 
 
 def test_row_21_summary_uses_total_order_sum_divided_by_total_order_count() -> None:
@@ -109,6 +176,9 @@ def test_row_21_summary_uses_total_order_sum_divided_by_total_order_count() -> N
     assert "E9:H9" in formula
     assert "E6:H6" in formula
     assert 'E$5:H$5<>"неделя"' in formula
+    assert "SUM(FILTER(E9:H9" in formula
+    assert "SUM(FILTER(E6:H6" in formula
+    assert "SUMPRODUCT" not in formula
 
 
 def test_row_21_weekly_value_uses_week_order_sum_divided_by_week_order_count() -> None:

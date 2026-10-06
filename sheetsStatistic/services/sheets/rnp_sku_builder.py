@@ -250,6 +250,7 @@ def _build_summary_values_from_builder_daily_matrix(
     row_number: int,
     blank_summary_rows: set[int] | frozenset[int],
     c_only_blank_rows: set[int] | frozenset[int],
+    zero_on_error_avg_rows: set[int] | frozenset[int] = frozenset(),
 ) -> tuple[Any, Any] | None:
     """Build C:D from raw daily values when the row doesn't depend on formulas.
 
@@ -280,7 +281,8 @@ def _build_summary_values_from_builder_daily_matrix(
         return ("", avg)
 
     if row_number in c_only_blank_rows:
-        avg = (sum(numeric_values) / len(numeric_values)) if numeric_values else "-"
+        fallback = 0.0 if row_number in zero_on_error_avg_rows else "-"
+        avg = (sum(numeric_values) / len(numeric_values)) if numeric_values else fallback
         return ("", avg)
 
     if not numeric_values:
@@ -838,34 +840,16 @@ class RnpSkuBuilder:
         numberFormat is NOT set here — applied by a separate repeatCell
         request to keep the main updateCells safe vs. template formats.
         """
-        if r in self.BLANK_SUMMARY_ROWS:
-            return (self._cell_blank(), self._cell_blank(), self._cell_blank())
+        sparkline, total, average = self._summary_formulas_for_row(r, last_col_letter)
+        b_cell = self._cell_formula(sparkline) if sparkline else self._cell_blank()
 
-        sparkline = (
-            f'=IFERROR(SPARKLINE(FILTER({FIRST_DATA_COL}{r}:{last_col_letter}{r};'
-            f'{FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя");'
-            f'{self.SPARKLINE_OPTS});"")'
-        )
-        b_cell = self._cell_formula(sparkline)
-
-        if r == 21:
-            weighted_price = (
-                f'=IFERROR('
-                f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}9:{last_col_letter}9))*'
-                f'{FIRST_DATA_COL}9:{last_col_letter}9)/'
-                f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}6:{last_col_letter}6))*'
-                f'{FIRST_DATA_COL}6:{last_col_letter}6);"-")'
-            )
-            return (b_cell, self._cell_blank(), self._cell_formula(weighted_price))
-
-        raw_summary = _build_summary_values_from_builder_daily_matrix(
+        raw_summary = None if r == 21 else _build_summary_values_from_builder_daily_matrix(
             columns=columns,
             row_values=row_values,
             row_number=r,
             blank_summary_rows=self.BLANK_SUMMARY_ROWS,
             c_only_blank_rows=self.C_ONLY_BLANK_ROWS,
+            zero_on_error_avg_rows=self.ZERO_ON_ERROR_AVG_ROWS,
         )
         if raw_summary is not None:
             c_value, d_value = raw_summary
@@ -875,59 +859,11 @@ class RnpSkuBuilder:
                 self._summary_scalar_cell(d_value),
             )
 
-        if r == 95:
-            avg_zero = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r})/'
-                f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r})));0)'
-            )
-            return (b_cell, self._cell_blank(), self._cell_formula(avg_zero))
-
-        if r in self.ZERO_ON_ERROR_AVG_ROWS:
-            avg_numeric_days = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r})/'
-                f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r})));0)'
-            )
-            total = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r});0)'
-            )
-            return (
-                b_cell,
-                self._cell_formula(total),
-                self._cell_formula(avg_numeric_days),
-            )
-
-        if r in self.C_ONLY_BLANK_ROWS:
-            avg_standalone = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r})/'
-                f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r})));"-")'
-            )
-            d_cell = self._cell_formula(avg_standalone)
-            c_cell = self._cell_blank()
-        else:
-            total = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r});"-")'
-            )
-            avg = (
-                f'=IFERROR(IF(C{r}="-";"-";'
-                f'C{r}/SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))));"-")'
-            )
-            c_cell = self._cell_formula(total)
-            d_cell = self._cell_formula(avg)
-        return (b_cell, c_cell, d_cell)
+        return (
+            b_cell,
+            self._cell_formula(total) if total else self._cell_blank(),
+            self._cell_formula(average) if average else self._cell_blank(),
+        )
 
 
     # -- Trim grid to 126 rows ----------------------------------------------
@@ -1633,111 +1569,44 @@ class RnpSkuBuilder:
         '"axis"\\TRUE;"axiscolor"\\"#BDBDBD"}'
     )
 
-    async def _rewrite_summary_formulas(self, sid: str, last_col_letter: str) -> None:
-        """For each metric row N from DATA_FIRST_ROW to DATA_LAST_ROW,
-        write:
-            BN = SPARKLINE(EN:lastN; opts)
-            CN = SUMPRODUCT((E$5:last$5<>"неделя")*ISNUMBER(EN:lastN)*EN:lastN)
-            DN = CN / count_of_daily_columns
-        Where lastN is the last dynamic column in the current period.
+    def _summary_formulas_for_row(self, row: int, last_col: str) -> tuple[str, str, str]:
+        """Shared B:C:D formulas for matrix builds and standalone summary repairs."""
+        if row in self.BLANK_SUMMARY_ROWS:
+            return "", "", ""
+        day_mask = f'{FIRST_DATA_COL}$5:{last_col}$5<>"неделя"'
 
-        Spacer / header rows (BLANK_SUMMARY_ROWS) get empty B/C/D cells —
-        they don't represent metrics, so a sparkline / sum would be
-        meaningless on them.
-        """
-        n_rows = DATA_LAST_ROW - DATA_FIRST_ROW + 1
-        rows_b: list[list[str]] = []
-        rows_c: list[list[str]] = []
-        rows_d: list[list[str]] = []
-        for offset in range(n_rows):
-            r = DATA_FIRST_ROW + offset
-            if r in self.BLANK_SUMMARY_ROWS:
-                rows_b.append([""])
-                rows_c.append([""])
-                rows_d.append([""])
-                continue
-            sparkline = (
-                f'=IFERROR(SPARKLINE(FILTER({FIRST_DATA_COL}{r}:{last_col_letter}{r};'
-                f'{FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя");'
-                f'{self.SPARKLINE_OPTS});"")'
-            )
-            if r in self.C_ONLY_BLANK_ROWS:
-                # B (sparkline) и D (среднее) есть, C пусто — D считается
-                # автономно, без ссылки на C.
-                avg_standalone = (
-                    f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                    f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                    f'{FIRST_DATA_COL}{r}:{last_col_letter}{r})/'
-                    f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                    f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r})));"-")'
-                )
-                rows_b.append([sparkline])
-                rows_c.append([""])
-                rows_d.append([avg_standalone])
-                continue
-            if r in self.ZERO_ON_ERROR_AVG_ROWS:
-                total_zero = (
-                    f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                    f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                    f'{FIRST_DATA_COL}{r}:{last_col_letter}{r});0)'
-                )
-                avg_numeric_days = (
-                    f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                    f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                    f'{FIRST_DATA_COL}{r}:{last_col_letter}{r})/'
-                    f'SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                    f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r})));0)'
-                )
-                rows_b.append([sparkline])
-                rows_c.append([total_zero])
-                rows_d.append([avg_numeric_days])
-                continue
-            total = (
-                f'=IFERROR(SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))*'
-                f'{FIRST_DATA_COL}{r}:{last_col_letter}{r});"-")'
-            )
-            avg = (
-                f'=IFERROR(IF(C{r}="-";"-";'
-                f'C{r}/SUMPRODUCT(({FIRST_DATA_COL}$5:{last_col_letter}$5<>"неделя")*'
-                f'(ISNUMBER({FIRST_DATA_COL}{r}:{last_col_letter}{r}))));"-")'
-            )
-            rows_b.append([sparkline])
-            rows_c.append([total])
-            rows_d.append([avg])
+        def numeric_days(metric_row: int) -> str:
+            values = f"{FIRST_DATA_COL}{metric_row}:{last_col}{metric_row}"
+            # Multiplying '-' by an ISNUMBER mask still raises a Sheets error.
+            return f"FILTER({values};{day_mask};ISNUMBER({values}))"
 
-        await self._run_sync(
-            lambda: self.svc.spreadsheets().values().batchClear(
-                spreadsheetId=sid,
-                body={
-                    "ranges": [
-                        f"'{SHEET_TITLE}'!B{DATA_FIRST_ROW}:B{DATA_LAST_ROW}",
-                        f"'{SHEET_TITLE}'!C{DATA_FIRST_ROW}:C{DATA_LAST_ROW}",
-                        f"'{SHEET_TITLE}'!D{DATA_FIRST_ROW}:D{DATA_LAST_ROW}",
-                    ],
-                },
-            ).execute()
+        sparkline = (
+            f'=IFERROR(SPARKLINE(FILTER({FIRST_DATA_COL}{row}:{last_col}{row};'
+            f'{day_mask});{self.SPARKLINE_OPTS});"")'
         )
+        if row == 21:
+            weighted_price = f'=IFERROR(SUM({numeric_days(9)})/SUM({numeric_days(6)});"-")'
+            return sparkline, "", weighted_price
 
+        values = numeric_days(row)
+        fallback = "0" if row in self.ZERO_ON_ERROR_AVG_ROWS or row in {69, 95} else '"-"'
+        average = f"=IFERROR(AVERAGE({values});{fallback})"
+        total = "" if row in self.C_ONLY_BLANK_ROWS or row == 95 else f"=IFERROR(SUM({values});{fallback})"
+        return sparkline, total, average
+
+    async def _rewrite_summary_formulas(self, sid: str, last_col_letter: str) -> None:
+        """Replace B:C:D together, without an intermediate clear or stale totals."""
+        rows = [list(self._summary_formulas_for_row(row, last_col_letter))
+                for row in range(DATA_FIRST_ROW, DATA_LAST_ROW + 1)]
         await self._run_sync(
             lambda: self.svc.spreadsheets().values().batchUpdate(
                 spreadsheetId=sid,
                 body={
                     "valueInputOption": "USER_ENTERED",
-                    "data": [
-                        {
-                            "range": f"'{SHEET_TITLE}'!B{DATA_FIRST_ROW}:B{DATA_LAST_ROW}",
-                            "values": rows_b,
-                        },
-                        {
-                            "range": f"'{SHEET_TITLE}'!C{DATA_FIRST_ROW}:C{DATA_LAST_ROW}",
-                            "values": rows_c,
-                        },
-                        {
-                            "range": f"'{SHEET_TITLE}'!D{DATA_FIRST_ROW}:D{DATA_LAST_ROW}",
-                            "values": rows_d,
-                        },
-                    ],
+                    "data": [{
+                        "range": f"'{SHEET_TITLE}'!B{DATA_FIRST_ROW}:D{DATA_LAST_ROW}",
+                        "values": rows,
+                    }],
                 },
             ).execute()
         )
