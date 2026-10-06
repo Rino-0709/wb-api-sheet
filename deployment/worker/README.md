@@ -1,5 +1,44 @@
 # Worker service account
 
+## Empty ads and single-cabinet deletion (2026-10-06)
+
+Release `a009f33` deployed at 08:25-08:26 UTC to the same worker and spreadsheet
+client bot. Only two worker modules (`api/endpoints/sheets.py`,
+`services/wildberries/client.py`) and three bot modules were replaced. Existing
+source matched `8cbe488`; no configuration, schema or dependency changes.
+
+Guarded helper: `deploy_initial_history.py COMPONENT --rollout cabinet-delete
+--release a009f33`; inspect first, then bot `--apply --defer-start`, worker
+`--apply`, bot `--start`. The allowlisted file sets and before/after hashes are
+checked independently on both hosts. This is a one-shot rollout, not a command
+to rerun against later server versions.
+
+Backups, on their respective hosts:
+
+- Worker: `/root/wbstatistic-releases/cabinet-delete-worker-a009f33-20261006T082557Z`.
+- Client bot: `/root/wbstatistic-releases/cabinet-delete-bot-a009f33-20261006T082554Z`.
+
+For a source rollback, stop the client bot and worker, restore only the five
+manifest-listed files with their recorded permissions, start/health-check the
+worker, then start the bot. No file was newly introduced by this patch. Do not
+restore env/DB/quota state. Source rollback cannot undo a user-confirmed cabinet
+deletion and restores the old pending-null behavior for future responses; already
+completed checkpoints are not reversed.
+
+Post-deploy health, scoped bot API/DB access and Telegram identity passed. The new
+private route rejected invalid IDs (`0`) with 422 and an invalid key with 403;
+no real cabinet deletion was called. All six cabinets, including BrandMart,
+remained present and active. Old cached null packets stopped blocking the running
+advertising streams: two legacy initial jobs completed and two more passed ads
+during observation. This is not a fresh 90-day end-to-end benchmark.
+
+No new ERROR/traceback, HTTP 429 or service restarts appeared in the observed logs.
+Other service PIDs and `.env` hashes remained unchanged. Tests: backend 329 passed
+/ 3 skipped, cabinet/scheduler integration 43 passed, bot 31 passed; deletion
+cases rerun after adding scoped replay-cache cleanup: 5 passed. All DB tests used
+disposable local PostgreSQL, not production. See the current contract in
+[backend README](../../sheetsStatistic/README.md#api-кабинетов).
+
 ## Initial 90-day history rollout (2026-10-06)
 
 Release `8cbe488` was installed at 07:49 UTC on `77.91.115.226` together with

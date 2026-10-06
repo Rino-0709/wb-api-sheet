@@ -3,6 +3,27 @@
 Confirmed 2026-09-11: `193.109.69.88`, Ubuntu 24.04, hostname `vm-v3-nano`.
 The authoritative project is `C:\WbStatisticRnp`, not legacy copies.
 
+## Single-cabinet deletion rollout (2026-10-06)
+
+At 08:25-08:26 UTC release `a009f33` added a per-cabinet delete button with an
+explicit named confirmation. Three client-bot files were updated; other bots,
+tunnel, configuration and dependencies were untouched. Backup on this host:
+`/root/wbstatistic-releases/cabinet-delete-bot-a009f33-20261006T082554Z`.
+The companion worker patch is required before restarting this bot.
+
+Client path: My cabinets -> BrandMart (or another chosen shop) -> Delete this
+cabinet -> confirmation. Reopen the cabinet card to see the new button: already
+sent Telegram keyboards are not rewritten. The warning explains irreversible
+workbook/data deletion and preservation of the other cabinets and owner profile.
+The existing delete-all menu item remains separate. Stale/wrong-ID confirmations
+are rejected; unconfirmed backend responses do not display success.
+
+No actual cabinet was deleted during deployment. User-operated deletion and fresh
+BrandMart onboarding are still the next end-to-end test. DB/API/getMe and startup
+checks passed. Tests exercised owner isolation, confirmation, errors/retries,
+task cancellation and fresh 90-day re-creation with fake external services.
+Full rollout/rollback notes: [worker runbook](../worker/README.md#empty-ads-and-single-cabinet-deletion-2026-10-06).
+
 ## Initial-load link delivery rollout (2026-10-06)
 
 Spreadsheet client bot `@PrimeSeller_wb_bot` now runs the five affected source
