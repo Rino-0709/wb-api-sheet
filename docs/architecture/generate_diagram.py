@@ -20,7 +20,6 @@ from docx.shared import Cm, Pt
 OUTPUT = Path(__file__).resolve().parent
 INK = "#213347"
 BLUE = "#315c81"
-GRAY = "#657180"
 plt.rcParams.update({"font.family": "DejaVu Sans", "svg.fonttype": "path"})
 fig, ax = plt.subplots(figsize=(18, 10.6))
 fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
@@ -43,7 +42,7 @@ def box(x, y, width, height, title, body):
     text(x + width / 2, y + (height - 0.40) / 2 - 0.08, body, 10.5)
 
 
-def arrow(points, label=None, label_at=None, both=False):
+def arrow(points, label=None, label_segment=0, both=False, label_rotation=0):
     path = PlotPath(points, [PlotPath.MOVETO] + [PlotPath.LINETO] * (len(points) - 1))
     ax.add_patch(FancyArrowPatch(
         path=path, arrowstyle="<->" if both else "-|>", mutation_scale=13,
@@ -51,13 +50,15 @@ def arrow(points, label=None, label_at=None, both=False):
         linestyle="solid", zorder=2,
     ))
     if label:
+        start, end = points[label_segment:label_segment + 2]
+        label_at = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
         ax.text(*label_at, label, ha="center", va="center", fontsize=9,
+                rotation=label_rotation, rotation_mode="anchor",
                 color=INK, bbox={"facecolor": "white", "edgecolor": "none", "pad": 2},
                 zorder=6)
 
 
 text(9, 10.22, "Архитектура информационно-аналитического сервиса Prime Seller", 18, "bold")
-text(9, 9.83, "Аналитика Wildberries: Google Sheets и веб-кабинет продавца", 11, color=GRAY)
 
 # The worker is one service with internal modules, not a set of microservices.
 ax.add_patch(FancyBboxPatch((5.35, 0.78), 7.35, 8.73,
@@ -92,22 +93,20 @@ box(13.9, 3.25, 3.6, 1.20, "Wildberries API",
 box(13.9, 1.10, 3.6, 1.40, "Мониторинг",
     "Prometheus + Grafana\nМетрики сервисов и журналирование")
 
-arrow([(4.5, 8.13), (5.75, 8.13)], "API", (5.12, 8.36), both=True)
+arrow([(4.5, 8.13), (5.75, 8.13)], "API", both=True)
 arrow([(0.55, 7.30), (0.20, 7.30), (0.20, 1.67), (0.55, 1.67)], both=True)
-arrow([(4.5, 5.05), (4.89, 5.05), (4.89, 7.72), (5.75, 7.72)])
-text(4.13, 5.98, "Ручной ввод → API", 9, color=GRAY)
-arrow([(9.02, 7.45), (9.02, 6.5)], "Задания", (9.02, 6.97))
+arrow([(4.5, 5.05), (4.89, 5.05), (4.89, 7.72), (5.75, 7.72)],
+      "Ручной ввод", label_segment=1, label_rotation=90)
+arrow([(9.02, 7.45), (9.02, 6.5)], "Задания")
 arrow([(9.02, 5.15), (9.02, 4.45)])
-arrow([(12.3, 3.85), (13.9, 3.85)], "HTTPS", (13.1, 4.10), both=True)
-arrow([(10.77, 3.25), (10.77, 2.5)], "Запись", (11.3, 2.88))
+arrow([(12.3, 3.85), (13.9, 3.85)], "HTTPS", both=True)
+arrow([(10.77, 3.25), (10.77, 2.5)], "Запись")
 arrow([(9.25, 1.80), (8.8, 1.80)])
-arrow([(5.75, 1.80), (5.10, 1.80), (5.10, 4.05), (4.5, 4.05)])
-text(3.0, 3.15, "Заполнение и обновление отчётов", 9, color=GRAY)
-arrow([(15.7, 8.05), (15.7, 7.40)], "HTTPS / JSON", (15.7, 7.72), both=True)
-arrow([(12.3, 1.55), (13.15, 1.55), (13.15, 6.75), (13.9, 6.75)],
-      "Чтение\nи запись", (13.17, 5.18), both=True)
-
-text(9, 0.39, "Стрелки показывают основные потоки данных. Внутренние служебные связи упрощены.", 10, color=GRAY)
+arrow([(5.75, 1.80), (5.10, 1.80), (5.10, 4.05), (4.5, 4.05)],
+      "Обновление отчётов", label_segment=1, label_rotation=90)
+arrow([(15.7, 8.05), (15.7, 7.40)], "HTTPS / JSON", both=True)
+arrow([(12.3, 1.55), (13.15, 1.55), (13.15, 4.65), (13.15, 6.75), (13.9, 6.75)],
+      "Чтение и запись", label_segment=2, label_rotation=90, both=True)
 
 for extension in ("png", "svg", "pdf"):
     fig.savefig(OUTPUT / f"primeseller_architecture.{extension}", dpi=300,
