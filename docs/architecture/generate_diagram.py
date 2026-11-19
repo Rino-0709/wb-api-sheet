@@ -115,6 +115,11 @@ for extension in ("png", "svg", "pdf"):
                 if extension == "pdf" else None)
 plt.close(fig)
 
+# Matplotlib emits trailing spaces in SVG path data; normalize generated output.
+svg_path = OUTPUT / "primeseller_architecture.svg"
+svg_path.write_text("\n".join(line.rstrip() for line in svg_path.read_text(
+    encoding="utf-8").splitlines()) + "\n", encoding="utf-8")
+
 document = Document()
 section = document.sections[0]
 section.orientation = WD_ORIENT.LANDSCAPE
