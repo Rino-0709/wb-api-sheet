@@ -33,22 +33,22 @@ def text(x, y, value, size=11, weight="normal", color=INK, ha="center"):
             ha=ha, va="center", linespacing=1.5, zorder=5)
 
 
-def box(x, y, width, height, title, body, pilot=False):
+def box(x, y, width, height, title, body):
     ax.add_patch(FancyBboxPatch(
         (x, y), width, height, boxstyle="round,pad=0.015,rounding_size=0.08",
-        facecolor="white", edgecolor=GRAY if pilot else BLUE, linewidth=1.35,
-        linestyle=(0, (5, 3)) if pilot else "solid", zorder=3,
+        facecolor="white", edgecolor=BLUE, linewidth=1.35,
+        linestyle="solid", zorder=3,
     ))
     text(x + width / 2, y + height - 0.31, title, 12, "bold")
     text(x + width / 2, y + (height - 0.40) / 2 - 0.08, body, 10.5)
 
 
-def arrow(points, label=None, label_at=None, pilot=False, both=False):
+def arrow(points, label=None, label_at=None, both=False):
     path = PlotPath(points, [PlotPath.MOVETO] + [PlotPath.LINETO] * (len(points) - 1))
     ax.add_patch(FancyArrowPatch(
         path=path, arrowstyle="<->" if both else "-|>", mutation_scale=13,
-        linewidth=1.3, color=GRAY if pilot else BLUE,
-        linestyle=(0, (5, 3)) if pilot else "solid", zorder=2,
+        linewidth=1.3, color=BLUE,
+        linestyle="solid", zorder=2,
     ))
     if label:
         ax.text(*label_at, label, ha="center", va="center", fontsize=9,
@@ -57,7 +57,7 @@ def arrow(points, label=None, label_at=None, pilot=False, both=False):
 
 
 text(9, 10.22, "Архитектура информационно-аналитического сервиса Prime Seller", 18, "bold")
-text(9, 9.83, "Основной контур: аналитика Wildberries в Google Sheets • Расширение: тестовый Web API", 11, color=GRAY)
+text(9, 9.83, "Аналитика Wildberries: Google Sheets и веб-кабинет продавца", 11, color=GRAY)
 
 # The worker is one service with internal modules, not a set of microservices.
 ax.add_patch(FancyBboxPatch((5.35, 0.78), 7.35, 8.73,
@@ -83,10 +83,10 @@ box(5.75, 1.10, 3.05, 1.40, "Конструкторы отчётов",
 box(9.25, 1.10, 3.05, 1.40, "PostgreSQL",
     "Факты WB, ручные данные,\nкабинеты, состояние задач")
 
-box(13.9, 8.05, 3.6, 1.30, "Прототип веб-кабинета",
-    "Просмотр аналитики через API", pilot=True)
+box(13.9, 8.05, 3.6, 1.30, "Веб-кабинет продавца",
+    "Дашборды, отчёты, планы\nВвод и редактирование данных")
 box(13.9, 6.10, 3.6, 1.30, "Web API · FastAPI",
-    "Отдельный процесс\nПилот: чтение общей БД", pilot=True)
+    "Доступ, аналитика и расчёты\nЧтение и сохранение данных")
 box(13.9, 3.25, 3.6, 1.20, "Wildberries API",
     "Товары, заказы, реклама,\nостатки, финансовые отчёты")
 box(13.9, 1.10, 3.6, 1.40, "Мониторинг",
@@ -103,11 +103,11 @@ arrow([(10.77, 3.25), (10.77, 2.5)], "Запись", (11.3, 2.88))
 arrow([(9.25, 1.80), (8.8, 1.80)])
 arrow([(5.75, 1.80), (5.10, 1.80), (5.10, 4.05), (4.5, 4.05)])
 text(3.0, 3.15, "Заполнение и обновление отчётов", 9, color=GRAY)
-arrow([(15.7, 8.05), (15.7, 7.40)], "HTTPS / JSON", (15.7, 7.72), pilot=True, both=True)
-arrow([(12.3, 1.55), (13.15, 1.55), (13.15, 6.75), (13.9, 6.75)], pilot=True)
-text(13.17, 5.18, "Чтение\nданных", 9, color=GRAY)
+arrow([(15.7, 8.05), (15.7, 7.40)], "HTTPS / JSON", (15.7, 7.72), both=True)
+arrow([(12.3, 1.55), (13.15, 1.55), (13.15, 6.75), (13.9, 6.75)],
+      "Чтение\nи запись", (13.17, 5.18), both=True)
 
-text(9, 0.39, "Сплошные связи: основной поток данных. Пунктир: пилотный веб-контур. Внутренние служебные связи упрощены.", 10, color=GRAY)
+text(9, 0.39, "Стрелки показывают основные потоки данных. Внутренние служебные связи упрощены.", 10, color=GRAY)
 
 for extension in ("png", "svg", "pdf"):
     fig.savefig(OUTPUT / f"primeseller_architecture.{extension}", dpi=300,
