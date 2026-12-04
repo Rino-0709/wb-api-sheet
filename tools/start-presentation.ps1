@@ -19,9 +19,9 @@ $env:PRESENTATION_API_URL = 'http://127.0.0.1:8100'
 $env:PRESENTATION_WORKSPACE_ID = $Workspace
 $env:PATH = "$(Split-Path $Node -Parent);$env:PATH"
 $stores = @(
-    @{ id=$Workspace; index=0; name='Городской стиль' },
-    @{ id="${Workspace}_linen"; index=1; name='Лён и форма' },
-    @{ id="${Workspace}_travel"; index=2; name='В дорогу' }
+    @{ id=$Workspace; index=0; name='Brandmart' },
+    @{ id="${Workspace}_linen"; index=1; name='Киндермаг' },
+    @{ id="${Workspace}_travel"; index=2; name='УютСтор' }
 )
 foreach ($store in $stores) {
     $seed = Join-Path $DataRoot ("seed-" + $store.index + '.json')
