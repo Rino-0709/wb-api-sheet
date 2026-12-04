@@ -21,11 +21,11 @@ from aiogram.types import (
     CallbackQuery, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, Message,
 )
 
+from telegramBot.presentation_cabinets import CabinetSelection, STORES, STORE_IDS
+
 
 EXPECTED_USERNAME = "PrimeSeller_wb_bot"
 SITE_URL = "http://127.0.0.1:5173"
-STORES = (("showcase", "Brandmart"), ("showcase_linen", "Киндермаг"),
-          ("showcase_travel", "УютСтор"))
 log = logging.getLogger("presentation_bot")
 
 
@@ -39,58 +39,110 @@ def keyboard(*items: tuple[str, str]) -> InlineKeyboardMarkup:
     ])
 
 
-def screen(action: str) -> tuple[str, InlineKeyboardMarkup]:
-    back = ("Главное меню", "back_to_main")
+def screen(action: str, store_ids: tuple[str, ...] = STORE_IDS) -> tuple[str, InlineKeyboardMarkup]:
+    back = ("◀️ Главное меню", "back_to_main")
     if action == "back_to_main":
         return (
-            "<b>Prime Seller</b>\n\n"
-            "Аналитика магазина Wildberries: продажи, прибыль, реклама, остатки и планы.\n\n"
+            "👋 <b>Добро пожаловать в Prime Seller!</b>\n\n"
+            "Аналитика ваших магазинов Wildberries в одном месте.\n\n"
+            "📊 Продажи, заказы и прибыль\n"
+            "📦 Товары и остатки\n"
+            "🎯 Реклама, планирование и финансы\n"
+            "🤖 ИИ-аналитика\n\n"
             "Выберите действие:",
-            keyboard(("Мои кабинеты", "my_sheet"), ("Как это работает", "how_it_works"),
-                     ("Поддержка", "support")),
+            keyboard(("📊 Мои кабинеты", "my_sheet"), ("❓ Как это работает", "how_it_works"),
+                     ("🆘 Поддержка", "support"),
+                     ("🗑 Отключить WB / удалить аккаунт и данные", "delete_account")),
         )
     if action == "my_sheet":
-        return "<b>Мои кабинеты</b>\n\nВыберите магазин:", keyboard(
-            *((name, f"cabinet:{store_id}") for store_id, name in STORES), back,
-        )
+        items = [(name, f"cabinet:{store_id}") for store_id, name in STORES if store_id in store_ids]
+        if store_ids != STORE_IDS:
+            items.append(("↩️ Вернуть кабинеты в список", "restore_cabinets"))
+        text = "Выберите магазин:" if store_ids else "В списке пока нет кабинетов."
+        return f"📊 <b>Мои кабинеты</b>\n\n{text}", keyboard(*items, back)
     if action.startswith("cabinet:"):
         store_id = action.partition(":")[2]
         name = dict(STORES).get(store_id)
-        if name:
-            markup = keyboard(("К списку кабинетов", "my_sheet"), back)
+        if name and store_id in store_ids:
+            markup = keyboard(
+                ("🗑 Отключить WB / удалить данные кабинета", f"cabinet_delete:{store_id}"),
+                ("📋 К списку кабинетов", "my_sheet"), back,
+            )
             markup.inline_keyboard.insert(0, [InlineKeyboardButton(
-                text="Открыть веб-аналитику",
+                text="📊 Открыть веб-аналитику",
                 url=f"{SITE_URL}/demo/overview?store={store_id}",
             )])
             return (
-                f"<b>{name}</b>\n\n"
-                "Период данных: 01.09.2026 - 30.11.2026.\n"
+                f"🏪 <b>{name}</b>\n\n"
+                "📅 Период данных: 01.09.2026 - 30.11.2026.\n"
                 "Доступны обзор, РНП, реклама, склад, планирование, финансы и ИИ-аналитика.\n\n"
                 "Ссылка открывается на компьютере, где запущен сайт.", markup,
             )
     if action == "how_it_works":
         return (
-            "<b>Как это работает</b>\n\n"
-            "1. Выберите магазин в разделе «Мои кабинеты».\n"
-            "2. Откройте аналитику и выберите период.\n"
-            "3. Посмотрите продажи, расходы и прибыль.\n"
-            "4. Заполните себестоимость и планы в соответствующих разделах сайта.\n\n"
+            "⚙️ <b>Как это работает</b>\n\n"
+            "1️⃣ Выберите магазин в разделе «Мои кабинеты».\n"
+            "2️⃣ Откройте аналитику и выберите период.\n"
+            "3️⃣ Посмотрите продажи, расходы и прибыль.\n"
+            "4️⃣ Заполните себестоимость и планы в соответствующих разделах сайта.\n\n"
             "Новые подключения WB и создание Google Таблиц в локальном запуске отключены. "
             "API-ключи сюда отправлять не нужно.", keyboard(back),
         )
     if action == "support":
         markup = keyboard(back)
         markup.inline_keyboard.insert(0, [InlineKeyboardButton(
-            text="Написать в поддержку", url="https://t.me/rino0709",
+            text="💬 Написать в поддержку", url="https://t.me/rino0709",
         )])
-        return "<b>Поддержка Prime Seller</b>\n\nНажмите кнопку, чтобы задать вопрос.", markup
+        return "🆘 <b>Поддержка Prime Seller</b>\n\nНажмите кнопку, чтобы задать вопрос.", markup
     return (
-        "Это действие сейчас недоступно. Оплата, подключение WB и удаление данных "
-        "в локальном запуске отключены. Выберите кабинет в главном меню.", keyboard(back),
+        "Это действие сейчас недоступно. Откройте актуальный список кабинетов в главном меню.",
+        keyboard(back),
     )
 
 
-async def handle_message(message: Message) -> None:
+def user_screen(action: str, user_id: int, selection: CabinetSelection):
+    back = ("◀️ Главное меню", "back_to_main")
+    if action.startswith("remove_confirm:"):
+        removed = selection.confirm(user_id, action.partition(":")[2])
+        if removed is None:
+            return "Подтверждение устарело. Откройте удаление кабинета заново.", keyboard(back)
+        name = dict(STORES)[removed[0]] if len(removed) == 1 else None
+        text = (f"✅ Кабинет «{name}» удалён из списка бота." if name
+                else "✅ Все кабинеты удалены из списка бота.")
+        return text, keyboard(back, ("↩️ Вернуть кабинеты в список", "restore_cabinets"))
+    selection.cancel(user_id)
+    if action == "restore_cabinets":
+        selection.restore(user_id)
+        return screen("my_sheet", selection.active(user_id))
+    if action == "delete_account" or action.startswith("cabinet_delete:"):
+        target = "all" if action == "delete_account" else action.partition(":")[2]
+        token = selection.prepare(user_id, target)
+        if token is None:
+            return screen("my_sheet", selection.active(user_id))
+        name = dict(STORES).get(target)
+        title = f"Удалить кабинет «{name}»?" if name else "Удалить все кабинеты?"
+        text = (f"⚠️ <b>{title}</b>\n\n"
+                "Удаление затронет только ваш список кабинетов в боте. "
+                "Данные аналитики на сайте сохранятся.")
+        cancel = f"cabinet:{target}" if name else "back_to_main"
+        return text, keyboard(
+            ("🗑 Да, удалить этот кабинет" if name else "⚠️ Да, удалить все кабинеты",
+             f"remove_confirm:{token}"),
+            ("◀️ Отмена", cancel),
+        )
+    return screen(action, selection.active(user_id))
+
+
+def safe_user_screen(action: str, user_id: int, selection: CabinetSelection):
+    try:
+        return user_screen(action, user_id, selection)
+    except (OSError, ValueError):
+        log.warning("Local cabinet selection is unavailable")
+        return ("Не удалось обновить список кабинетов. Попробуйте ещё раз.",
+                keyboard(("◀️ Главное меню", "back_to_main")))
+
+
+async def handle_message(message: Message, cabinet_selection: CabinetSelection | None = None) -> None:
     if message.chat.type != "private":
         return
     words = (message.text or "").split(maxsplit=1)
@@ -98,19 +150,23 @@ async def handle_message(message: Message) -> None:
     actions = {"/start": "back_to_main", "/help": "how_it_works",
                "/support": "support", "/my_sheet": "my_sheet", "/menu": "back_to_main"}
     if command in actions:
-        text, markup = screen(actions[command])
+        text, markup = (safe_user_screen(actions[command], message.from_user.id, cabinet_selection)
+                        if cabinet_selection and message.from_user else screen(actions[command]))
     else:
+        if cabinet_selection and message.from_user:
+            cabinet_selection.cancel(message.from_user.id)
         text = "Выберите действие кнопками меню. API-ключи и платёжные данные сюда отправлять не нужно."
         _, markup = screen("back_to_main")
     await message.answer(text, reply_markup=markup)
 
 
-async def handle_callback(call: CallbackQuery) -> None:
+async def handle_callback(call: CallbackQuery, cabinet_selection: CabinetSelection | None = None) -> None:
     await call.answer()
     if (not call.message or isinstance(call.message, InaccessibleMessage)
             or call.message.chat.type != "private"):
         return
-    text, markup = screen(call.data or "")
+    text, markup = (safe_user_screen(call.data or "", call.from_user.id, cabinet_selection)
+                    if cabinet_selection and call.from_user else screen(call.data or ""))
     try:
         await call.message.edit_text(text, reply_markup=markup)
     except TelegramBadRequest as error:
@@ -184,6 +240,7 @@ def instance_lock(directory: Path):
 async def run(token: str, directory: Path, check_only: bool) -> None:
     bot = Bot(token, default=DefaultBotProperties(parse_mode="HTML"))
     dispatcher = Dispatcher()
+    dispatcher["cabinet_selection"] = CabinetSelection(directory / "cabinet-selection")
     dispatcher.message.register(handle_message)
     dispatcher.callback_query.register(handle_callback)
     username = EXPECTED_USERNAME

@@ -28,7 +28,11 @@ def test_start_and_prepared_cabinet_screens():
     app = module()
     text, keyboard = app.screen("back_to_main")
     assert "Prime Seller" in text
-    assert set(callbacks(keyboard)) == {"my_sheet", "how_it_works", "support"}
+    assert set(callbacks(keyboard)) == {"my_sheet", "how_it_works", "support", "delete_account"}
+    assert [row[0].text for row in keyboard.inline_keyboard] == [
+        "📊 Мои кабинеты", "❓ Как это работает", "🆘 Поддержка",
+        "🗑 Отключить WB / удалить аккаунт и данные",
+    ]
     text, keyboard = app.screen("my_sheet")
     assert [row[0].text for row in keyboard.inline_keyboard[:3]] == [
         "Brandmart", "Киндермаг", "УютСтор",
@@ -38,6 +42,9 @@ def test_start_and_prepared_cabinet_screens():
         assert "01.09.2026" in text and "30.11.2026" in text
         urls = [button.url for row in keyboard.inline_keyboard for button in row if button.url]
         assert urls == [f"http://127.0.0.1:5173/demo/overview?store={store_id}"]
+        assert f"cabinet_delete:{store_id}" in callbacks(keyboard)
+        assert any(button.text == "🗑 Отключить WB / удалить данные кабинета"
+                   for row in keyboard.inline_keyboard for button in row)
         assert not any(word in text for word in ["создана", "Оплачено"])
 
 
@@ -105,6 +112,97 @@ def test_inaccessible_callback_is_acknowledged_without_editing():
         ))
         await module().handle_callback(call)
         call.answer.assert_awaited_once()
+    asyncio.run(check())
+
+
+def test_menu_removal_is_confirmed_scoped_cancelable_and_restorable(tmp_path):
+    app = module()
+    selection = app.CabinetSelection(tmp_path)
+    initial = selection.active(101)
+    text, markup = app.user_screen("cabinet_delete:showcase", 101, selection)
+    assert "Brandmart" in text
+    assert "Данные аналитики на сайте сохранятся" in text
+    confirm, cancel = callbacks(markup)
+    assert len(confirm.encode()) <= 64
+    assert cancel == "cabinet:showcase"
+    app.user_screen(cancel, 101, selection)
+    assert "устарело" in app.user_screen(confirm, 101, selection)[0]
+    assert selection.active(101) == initial
+    _, markup = app.user_screen("cabinet_delete:showcase", 101, selection)
+    confirm = callbacks(markup)[0]
+    assert "устарело" in app.user_screen(confirm, 202, selection)[0]
+    text, markup = app.user_screen(confirm, 101, selection)
+    assert "Brandmart» удалён из списка бота" in text
+    assert "back_to_main" in callbacks(markup)
+    assert selection.active(101) == ("showcase_linen", "showcase_travel")
+    assert selection.active(202) == initial
+    _, markup = app.user_screen("my_sheet", 101, selection)
+    assert "cabinet:showcase" not in callbacks(markup)
+    text, markup = app.user_screen("cabinet:showcase", 101, selection)
+    assert not any(button.url for row in markup.inline_keyboard for button in row)
+    _, markup = app.user_screen("delete_account", 101, selection)
+    app.user_screen(callbacks(markup)[0], 101, selection)
+    assert selection.active(101) == ()
+    app.user_screen("back_to_main", 101, selection)
+    assert selection.active(101) == ()
+    _, markup = app.user_screen("restore_cabinets", 101, selection)
+    assert selection.active(101) == initial
+    assert [row[0].text for row in markup.inline_keyboard[:3]] == [
+        "Brandmart", "Киндермаг", "УютСтор",
+    ]
+
+
+def test_legacy_destructive_callbacks_cannot_remove_anything(tmp_path):
+    app = module()
+    selection = app.CabinetSelection(tmp_path)
+    for action in ("confirm_delete_account", "cabinet_delete_confirm:22", "cabinet_delete:22"):
+        app.user_screen(action, 101, selection)
+        assert selection.active(101) == app.STORE_IDS
+
+
+def test_injected_selection_is_used_by_callbacks_and_start(tmp_path):
+    async def check():
+        app = module()
+        selection = app.CabinetSelection(tmp_path)
+        call = SimpleNamespace(
+            data="cabinet_delete:showcase", answer=AsyncMock(), from_user=SimpleNamespace(id=101),
+            message=SimpleNamespace(chat=SimpleNamespace(type="private"), edit_text=AsyncMock()),
+        )
+        await app.handle_callback(call, selection)
+        markup = call.message.edit_text.await_args.kwargs["reply_markup"]
+        call.data = callbacks(markup)[0]
+        await app.handle_callback(call, selection)
+        assert selection.active(101) == ("showcase_linen", "showcase_travel")
+        message = SimpleNamespace(text="/my_sheet", chat=SimpleNamespace(type="private"),
+                                  from_user=SimpleNamespace(id=101), answer=AsyncMock())
+        await app.handle_message(message, selection)
+        assert "cabinet:showcase" not in callbacks(message.answer.await_args.kwargs["reply_markup"])
+        message.text = "/start"
+        await app.handle_message(message, selection)
+        assert "📊 Мои кабинеты" in str(message.answer.await_args)
+        assert selection.active(101) == ("showcase_linen", "showcase_travel")
+    asyncio.run(check())
+
+
+def test_selection_errors_are_not_success_messages(tmp_path, monkeypatch):
+    app = module()
+    selection = app.CabinetSelection(tmp_path)
+    monkeypatch.setattr(selection, "active", lambda user: (_ for _ in ()).throw(OSError("disk")))
+    text, _ = app.safe_user_screen("my_sheet", 101, selection)
+    assert "Не удалось" in text
+    assert "удалён" not in text
+
+
+def test_returning_to_menu_after_unrecognized_text_cancels_removal(tmp_path):
+    async def check():
+        app = module()
+        selection = app.CabinetSelection(tmp_path)
+        token = selection.prepare(101, "all")
+        message = SimpleNamespace(text="hello", chat=SimpleNamespace(type="private"),
+                                  from_user=SimpleNamespace(id=101), answer=AsyncMock())
+        await app.handle_message(message, selection)
+        assert selection.confirm(101, token) is None
+        assert selection.active(101) == app.STORE_IDS
     asyncio.run(check())
 
 
