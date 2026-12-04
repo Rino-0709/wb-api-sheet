@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 
 import asyncpg
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
@@ -9,6 +9,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse
 
+from presentation_api.auth import COOKIE_NAME, PresentationAuth, router as auth_router
 from presentation_api.config import Settings
 from presentation_api.database import create_pool, migrate
 from presentation_api.errors import PresentationError, invalid_document
@@ -28,6 +29,7 @@ def create_app(settings: Settings | None = None):
             await migrate(pool)
             app.state.store = PresentationStore(pool, settings.workspace_id)
             app.state.registry = StoreRegistry(pool, settings.workspace_id)
+            app.state.auth = PresentationAuth(pool, settings.workspace_id)
             yield
         finally:
             await pool.close()
@@ -43,10 +45,11 @@ def create_app(settings: Settings | None = None):
         allow_headers=["content-type", "x-presentation-key"], allow_credentials=False,
     )
     app.add_middleware(LocalRequestGuard, settings=settings)
+    app.include_router(auth_router)
 
     @app.exception_handler(PresentationError)
     async def presentation_error(_, error):
-        return JSONResponse(error.body(), status_code=error.status)
+        return JSONResponse(error.body(), status_code=error.status, headers={"cache-control": "no-store"})
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_, __):
@@ -77,7 +80,11 @@ def create_app(settings: Settings | None = None):
         # Liveness only, deliberately independent of DB contents and credentials.
         return {"status": "ok"}
 
-    @app.get("/api/presentation/v1/stores")
+    async def require_session(request: Request):
+        if settings.auth_enabled:
+            await request.app.state.auth.current_user(request.cookies.get(COOKIE_NAME))
+
+    @app.get("/api/presentation/v1/stores", dependencies=[Depends(require_session)])
     async def stores(request: Request):
         return await request.app.state.registry.list_stores()
 
@@ -91,13 +98,13 @@ def create_app(settings: Settings | None = None):
             return root_store
         return PresentationStore(root_store.pool, workspace)
 
-    @app.get("/api/presentation/v1/bootstrap")
+    @app.get("/api/presentation/v1/bootstrap", dependencies=[Depends(require_session)])
     async def bootstrap(request: Request):
         store = await selected_store(request)
         # These documents are JSON from PostgreSQL, not arbitrary Python objects.
         return JSONResponse(await store.bootstrap())
 
-    @app.post("/api/presentation/v1/commit")
+    @app.post("/api/presentation/v1/commit", dependencies=[Depends(require_session)])
     async def commit(request: Request):
         if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
             raise PresentationError(415, "unsupported_media_type", "Expected application/json.")

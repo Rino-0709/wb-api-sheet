@@ -214,7 +214,7 @@ async def test_migration_is_versioned_and_repeatable(database):
     pool, _ = database
     await asyncio.gather(migrate(pool), migrate(pool))
     rows = await pool.fetch("SELECT version, checksum FROM public.presentation_schema_versions ORDER BY version")
-    assert [row["version"] for row in rows] == [1, 2]
+    assert [row["version"] for row in rows] == [1, 2, 3]
     assert all(len(row["checksum"]) == 64 for row in rows)
 
 

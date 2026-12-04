@@ -17,6 +17,7 @@ $env:PRESENTATION_DATABASE_URL = $config.database_url
 $env:PRESENTATION_API_KEY = $config.api_key
 $env:PRESENTATION_API_URL = 'http://127.0.0.1:8100'
 $env:PRESENTATION_WORKSPACE_ID = $Workspace
+$env:PRESENTATION_AUTH_ENABLED = '1'
 $env:PATH = "$(Split-Path $Node -Parent);$env:PATH"
 $stores = @(
     @{ id=$Workspace; index=0; name='Brandmart' },
@@ -38,6 +39,25 @@ foreach ($store in $stores) {
         if ($LASTEXITCODE -ne 0) { throw 'Store registration failed.' }
     } finally { Pop-Location }
 }
+$accountsFile = Join-Path $DataRoot 'local-accounts.json'
+if (!(Test-Path -LiteralPath $accountsFile)) {
+    function New-AccountPassword {
+        $bytes = New-Object byte[] 15
+        $random = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $random.GetBytes($bytes) } finally { $random.Dispose() }
+        return [Convert]::ToBase64String($bytes).Replace('+', '-').Replace('/', '_')
+    }
+    $accounts = @{ accounts = @(
+        @{ login='owner'; display_name='Владелец'; role='owner'; password=(New-AccountPassword) },
+        @{ login='anna'; display_name='Анна'; role='admin'; password=(New-AccountPassword) }
+    ) }
+    [IO.File]::WriteAllText($accountsFile, ($accounts | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+}
+Push-Location $Backend
+try {
+    & $Python -m presentation_api.auth_cli seed-users $accountsFile --root $Workspace
+    if ($LASTEXITCODE -ne 0) { throw 'Local account setup failed. Credentials were not printed.' }
+} finally { Pop-Location }
 $pidFile = Join-Path $DataRoot 'processes.json'
 $saved = if (Test-Path -LiteralPath $pidFile) { Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json } else { $null }
 function Test-OwnedProcess([int]$Port, [string]$Marker, $ExpectedId) {
@@ -59,8 +79,11 @@ $frontendRunning = Test-OwnedProcess 5173 '--mode presentation' $frontendId
 if ($apiRunning -and $saved.workspace -ne $Workspace) {
     throw 'Another workspace is already running. Stop the presentation before changing -Workspace.'
 }
+if ($apiRunning -and !$saved.auth_enabled) {
+    throw 'The API was started without login. Run tools/stop-presentation.ps1 and start it again.'
+}
 function Save-ProcessIds {
-    [IO.File]::WriteAllText($pidFile, (@{ api=$apiId; frontend=$frontendId; workspace=$Workspace } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($pidFile, (@{ api=$apiId; frontend=$frontendId; workspace=$Workspace; auth_enabled=$true } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 }
 if (!$apiRunning) {
     $api = Start-Process -FilePath $Python -ArgumentList '-m uvicorn presentation_api.app:create_app --factory --host 127.0.0.1 --port 8100 --no-proxy-headers' -WorkingDirectory $Backend -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $DataRoot 'api.stdout.log') -RedirectStandardError (Join-Path $DataRoot 'api.stderr.log')
@@ -76,12 +99,13 @@ Save-ProcessIds
 $ready = $false
 for ($attempt = 0; $attempt -lt 40; $attempt++) {
     try {
-        $null = Invoke-RestMethod 'http://127.0.0.1:5173/api/presentation/v1/bootstrap' -TimeoutSec 3
+        $null = Invoke-RestMethod 'http://127.0.0.1:5173/api/presentation/v1/auth/accounts' -TimeoutSec 3
         $ready = $true
         break
     } catch { Start-Sleep -Milliseconds 500 }
 }
 if (!$ready) { throw "Services did not become ready; inspect logs in $DataRoot." }
-Write-Output 'Website: http://127.0.0.1:5173/demo/overview'
+Write-Output 'Website: http://127.0.0.1:5173/login'
+Write-Output "Account logins/passwords: $accountsFile (private local file, not in Git)"
 Write-Output 'API: http://127.0.0.1:8100/api/presentation/v1 (secret injected by local frontend proxy)'
 Write-Output 'Database: primeseller_presentation, PostgreSQL 127.0.0.1:5544'

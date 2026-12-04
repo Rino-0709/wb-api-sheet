@@ -43,6 +43,7 @@ class Settings:
     api_key: str = field(repr=False)
     workspace_id: str = "default"
     max_body_bytes: int = 8 * 1024 * 1024
+    auth_enabled: bool = False
 
     def __post_init__(self):
         validate_database_url(self.database_url)
@@ -52,11 +53,17 @@ class Settings:
             raise ValueError("Invalid presentation workspace identifier")
         if not isinstance(self.max_body_bytes, int) or self.max_body_bytes < 1:
             raise ValueError("Body limit must be positive")
+        if not isinstance(self.auth_enabled, bool):
+            raise ValueError("Authentication flag must be boolean")
 
     @classmethod
     def from_env(cls):
+        auth_flag = os.environ.get("PRESENTATION_AUTH_ENABLED", "0")
+        if auth_flag not in {"0", "1"}:
+            raise ValueError("PRESENTATION_AUTH_ENABLED must be 0 or 1")
         return cls(
             database_url=os.environ.get("PRESENTATION_DATABASE_URL", ""),
             api_key=os.environ.get("PRESENTATION_API_KEY", ""),
             workspace_id=os.environ.get("PRESENTATION_WORKSPACE_ID", "default"),
+            auth_enabled=auth_flag == "1",
         )

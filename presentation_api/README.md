@@ -3,7 +3,8 @@
 Isolated FastAPI + asyncpg service for synthetic presentation data. It does not
 import or modify `sheetsStatistic`, `web_api`, bots, or their configuration. No WB,
 Google, Telegram, payment, or remote server requests are made. This is not the
-production Web API or a multi-user authorization system.
+production Web API or a production multi-tenant authorization system. Local
+password accounts and remembered browser sessions support the presentation flow.
 
 ## Configuration
 
@@ -15,6 +16,44 @@ Read from the process environment only; no `.env` or legacy config discovery:
 | `PRESENTATION_API_KEY` | Required nonempty ASCII token; inject server-side at the local proxy. |
 | `PRESENTATION_WORKSPACE_ID` | Root workspace; defaults to `default`; letters, digits, `_`, `-`, max 128. |
 | `PRESENTATION_TEST_DATABASE_URL` | Used by tests only; must name the test database. |
+| `PRESENTATION_AUTH_ENABLED` | `1` requires a local account session for data routes; launcher enables it. Default `0` keeps isolated legacy tests compatible. |
+
+## Local Authentication
+
+All routes below still require the local proxy key and allowed origin/host checks.
+Prefix: `/api/presentation/v1`. Responses have `Cache-Control: no-store`.
+
+| Method and path | Request | Result |
+| --- | --- | --- |
+| `GET /auth/session` | Cookie | `{user:{id,login,display_name,role}}` or 401. |
+| `GET /auth/accounts` | Optional cookie | `{items:[user],active_user_id}`; only accounts previously authenticated in this session. |
+| `POST /auth/login` | `{login,password}` | `{user}`, rotated HttpOnly session cookie. Wrong credentials: 401. |
+| `POST /auth/switch` | `{user_id}` | `{user}`, rotated cookie; unremembered account: 403. |
+| `POST /auth/logout` | `{}` | `{ok:true}`; removes active account, retains other remembered logins. |
+
+Errors use `{error:{code,message}}`; malformed JSON/body: 422, wrong content type:
+415, missing/expired authentication: 401. Passwords never appear in DTOs or errors.
+Sessions expire after 30 days, tokens are stored as SHA-256 hashes, passwords as
+salted PBKDF2-SHA256 hashes with 600,000 iterations. Cookie path is
+`/api/presentation/v1`, SameSite=Lax, HttpOnly; Secure is set for HTTPS, local HTTP
+is allowed only under the existing loopback request guard.
+
+Seed accounts explicitly with
+`python -m presentation_api.auth_cli seed-users <external-accounts.json> --root showcase`.
+File shape: `{accounts:[{login,display_name,role,password}]}`. Supported local roles:
+`owner`, `admin`; both share the root's registered stores. Omit a password to preserve
+an existing hash. A password change invalidates that account's remembered sessions.
+No production registration, Telegram login, email reset or granular RBAC is implied.
+
+## Atomic Enrichment
+
+`manage refresh-workspace <seed> --workspace <id> --expected-revision <revision>
+--backup-file <external-new-file>` applies a full enriched document atomically.
+Use a document derived from the latest bootstrap, preserving saved input records.
+The command takes the same workspace lock as API commits, writes a durable backup,
+updates changed module documents/projections and reports together, and advances the
+revision once. Any failure rolls back the database. Existing read-model-only refresh
+retains its old semantics and never applies modules.
 
 Only databases named **`primeseller_presentation`** and
 **`primeseller_presentation_test`** are accepted. Tests accept only the latter.

@@ -24,7 +24,7 @@ async def run(
     root=None, store_id=None, workspace=None, name=None,
 ):
     document = None
-    if command in {"seed", "refresh-read-models"}:
+    if command in {"seed", "refresh-read-models", "refresh-workspace"}:
         with Path(file).open("rb") as source:
             raw = source.read(MAX_SEED_FILE_BYTES + 1)
         if len(raw) > MAX_SEED_FILE_BYTES:
@@ -37,9 +37,10 @@ async def run(
             return {"status": "migrated"}
         if command == "register-store":
             return await StoreRegistry(pool, root).register(store_id, workspace, name)
-        if command == "refresh-read-models":
+        if command in {"refresh-read-models", "refresh-workspace"}:
             return await PresentationStore(pool, settings.workspace_id).refresh_read_models(
                 document, expected_revision, backup_file,
+                apply_modules=command == "refresh-workspace",
             )
         return await PresentationStore(pool, settings.workspace_id).seed(document)
     finally:
@@ -63,6 +64,11 @@ def main(argv=None):
     refresh.add_argument("--workspace", required=True, help="Existing workspace to refresh")
     refresh.add_argument("--expected-revision", required=True, type=int)
     refresh.add_argument("--backup-file", required=True, help="New bootstrap JSON path outside the repository")
+    enrich = commands.add_parser("refresh-workspace", help="Explicitly apply an enriched full workspace atomically with a backup")
+    enrich.add_argument("file", help="Validated full seed derived from the latest bootstrap, preserving saved inputs")
+    enrich.add_argument("--workspace", required=True)
+    enrich.add_argument("--expected-revision", required=True, type=int)
+    enrich.add_argument("--backup-file", required=True, help="New bootstrap JSON path outside the repository")
     args = parser.parse_args(argv)
     try:
         settings = Settings.from_env()
